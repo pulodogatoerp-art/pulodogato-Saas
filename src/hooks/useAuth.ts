@@ -71,9 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     nextSession: Session | null,
     event?: AuthChangeEvent | 'MANUAL_REFRESH'
   ) => {
-    const requestId = ++requestIdRef.current;
-
     if (!nextSession?.user) {
+      requestIdRef.current += 1;
       loadedUserIdRef.current = null;
       loadingUserIdRef.current = null;
       setSession(null);
@@ -98,6 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const requestId = ++requestIdRef.current;
       const userData = await loadUserData(nextUserId);
       if (requestId !== requestIdRef.current) return;
 
@@ -113,20 +113,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    const requestId = ++requestIdRef.current;
     loadingUserIdRef.current = nextUserId;
     setUser(nextSession.user);
     setLoading(true);
-    const userData = await loadUserData(nextUserId);
-    if (requestId !== requestIdRef.current) return;
+    try {
+      const userData = await loadUserData(nextUserId);
+      if (requestId !== requestIdRef.current) return;
 
-    const savedOverride = localStorage.getItem('pecafacil_active_role') as AppRole | null;
-    const finalRole = savedOverride || userData.role;
+      const savedOverride = localStorage.getItem('pecafacil_active_role') as AppRole | null;
+      const finalRole = savedOverride || userData.role;
 
-    loadedUserIdRef.current = nextUserId;
-    loadingUserIdRef.current = null;
-    setRole(finalRole);
-    setNome(userData.nome || (nextSession.user.email ? nextSession.user.email.split('@')[0] : 'Usuário'));
-    setLoading(false);
+      loadedUserIdRef.current = nextUserId;
+      setRole(finalRole);
+      setNome(userData.nome || (nextSession.user.email ? nextSession.user.email.split('@')[0] : 'Usuário'));
+    } finally {
+      if (requestId === requestIdRef.current) {
+        loadingUserIdRef.current = null;
+        setLoading(false);
+      }
+    }
   };
 
   const refreshUser = async () => {
@@ -137,11 +143,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
 
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (!cancelled) {
-        void applySession(session);
-      }
-    });
+    supabase.auth.getSession()
+      .then(({ data: { session } }) => {
+        if (!cancelled) {
+          void applySession(session);
+        }
+      })
+      .catch((err) => {
+        console.error('Falha ao obter sessão:', err);
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, nextSession) => {
@@ -153,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      loadingUserIdRef.current = null;
       subscription.unsubscribe();
     };
   }, []);

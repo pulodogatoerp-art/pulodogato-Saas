@@ -7,6 +7,7 @@ import { AuthProvider, useAuth } from './useAuth';
 let authCallback: ((event: AuthChangeEvent, session: Session | null) => void) | null = null;
 const mockGetSession = vi.fn();
 const mockUnsubscribe = vi.fn();
+let roleDelayMs = 0;
 
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
@@ -21,6 +22,11 @@ vi.mock('@/integrations/supabase/client', () => ({
       select: () => ({
         eq: () => {
           if (table === 'user_roles') {
+            if (roleDelayMs > 0) {
+              return new Promise((resolve) =>
+                setTimeout(() => resolve({ data: [{ role: 'admin' }], error: null }), roleDelayMs)
+              );
+            }
             return Promise.resolve({ data: [{ role: 'admin' }], error: null });
           }
           return {
@@ -53,7 +59,45 @@ describe('AuthProvider tab switch & focus stability', () => {
     vi.clearAllMocks();
     localStorage.clear();
     authCallback = null;
+    roleDelayMs = 0;
     mockGetSession.mockResolvedValue({ data: { session: fakeSession } });
+  });
+
+  it('does not get stuck loading when INITIAL_SESSION fires while getSession is still resolving user data', async () => {
+    roleDelayMs = 50;
+    let mountCount = 0;
+
+    function ProtectedPage() {
+      useEffect(() => {
+        mountCount += 1;
+      }, []);
+      return <div data-testid="mounted">Pronto</div>;
+    }
+
+    function Harness() {
+      const { user, loading } = useAuth();
+      if (loading) return <div data-testid="loading">Carregando...</div>;
+      if (!user) return <div data-testid="logged-out">Deslogado</div>;
+      return <ProtectedPage />;
+    }
+
+    render(
+      <AuthProvider>
+        <Harness />
+      </AuthProvider>
+    );
+
+    // Fire INITIAL_SESSION immediately while loadUserData is still in-flight (50ms)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      authCallback?.('INITIAL_SESSION', fakeSession);
+      await new Promise((r) => setTimeout(r, 80));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mounted')).toBeInTheDocument();
+    });
+    expect(mountCount).toBe(1);
   });
 
   it('keeps page mounted and preserves local state across SIGNED_IN / TOKEN_REFRESHED on same user', async () => {
