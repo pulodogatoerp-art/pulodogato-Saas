@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { Settings, Building2, Percent, Save, Loader2, Receipt, CreditCard, Lock, Eye, EyeOff, FileText, CheckCircle2, Landmark } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -70,6 +70,8 @@ export default function Configuracoes() {
 
   const [form, setForm] = useState<ConfigMap>({});
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
   // Alterar senha pessoal
   const [senhaAtual, setSenhaAtual] = useState('');
@@ -123,9 +125,8 @@ export default function Configuracoes() {
   };
 
   useEffect(() => {
-    if (config) {
+    if (config && !dirtyRef.current) {
       setForm(config);
-      setDirty(false);
     }
   }, [config]);
 

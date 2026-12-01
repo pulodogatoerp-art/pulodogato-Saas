@@ -22,7 +22,15 @@ import { AuthProvider, useAuth } from "./hooks/useAuth";
 import { CadastroModalProvider } from "./contexts/CadastroModalContext";
 import { Loader2 } from "lucide-react";
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      staleTime: 1000 * 60 * 5,
+    },
+  },
+});
 
 function AppRoutes() {
   const { user, loading } = useAuth();

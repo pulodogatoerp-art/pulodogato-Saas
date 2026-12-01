@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileText, Building2, Receipt, ShieldCheck, Key, Percent,
   Save, Loader2, CheckCircle2, AlertCircle, MapPin, Landmark,
@@ -65,6 +65,8 @@ export default function ConfiguracaoFiscal() {
   const [tabAtiva, setTabAtiva] = useState<FiscalTab>('geral');
   const [form, setForm] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
   const [showToken, setShowToken] = useState(false);
   const [testandoNfce, setTestandoNfce] = useState(false);
   const [nfceTesteModal, setNfceTesteModal] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
@@ -81,9 +83,8 @@ export default function ConfiguracaoFiscal() {
   });
 
   useEffect(() => {
-    if (config) {
+    if (config && !dirtyRef.current) {
       setForm(config);
-      setDirty(false);
     }
   }, [config]);
 

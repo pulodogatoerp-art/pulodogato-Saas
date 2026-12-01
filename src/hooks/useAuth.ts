@@ -1,5 +1,5 @@
 import { createContext, createElement, ReactNode, useContext, useEffect, useRef, useState } from 'react';
-import { User, Session } from '@supabase/supabase-js';
+import { AuthChangeEvent, User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import type { Database } from '@/integrations/supabase/types';
 
@@ -55,6 +55,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [nome, setNome] = useState('');
   const [loading, setLoading] = useState(true);
   const requestIdRef = useRef(0);
+  const loadedUserIdRef = useRef<string | null>(null);
+  const loadingUserIdRef = useRef<string | null>(null);
 
   const setUserRole = (newRole: AppRole) => {
     setRole(newRole);
@@ -65,25 +67,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const applySession = async (nextSession: Session | null) => {
+  const applySession = async (
+    nextSession: Session | null,
+    event?: AuthChangeEvent | 'MANUAL_REFRESH'
+  ) => {
     const requestId = ++requestIdRef.current;
-    setSession(nextSession);
-    setUser(nextSession?.user ?? null);
 
     if (!nextSession?.user) {
+      loadedUserIdRef.current = null;
+      loadingUserIdRef.current = null;
+      setSession(null);
+      setUser(null);
       setRole(null);
       setNome('');
       setLoading(false);
       return;
     }
 
+    const nextUserId = nextSession.user.id;
+    setSession(nextSession);
+
+    const alreadyLoadedSameUser = loadedUserIdRef.current === nextUserId;
+    const alreadyLoadingSameUser = loadingUserIdRef.current === nextUserId;
+
+    if (alreadyLoadedSameUser) {
+      if (event === 'USER_UPDATED') {
+        setUser(nextSession.user);
+      }
+      if (event !== 'USER_UPDATED' && event !== 'MANUAL_REFRESH') {
+        return;
+      }
+
+      const userData = await loadUserData(nextUserId);
+      if (requestId !== requestIdRef.current) return;
+
+      const savedOverride = localStorage.getItem('pecafacil_active_role') as AppRole | null;
+      const finalRole = savedOverride || userData.role;
+
+      setRole(finalRole);
+      setNome(userData.nome || (nextSession.user.email ? nextSession.user.email.split('@')[0] : 'Usuário'));
+      return;
+    }
+
+    if (alreadyLoadingSameUser) {
+      return;
+    }
+
+    loadingUserIdRef.current = nextUserId;
+    setUser(nextSession.user);
     setLoading(true);
-    const userData = await loadUserData(nextSession.user.id);
+    const userData = await loadUserData(nextUserId);
     if (requestId !== requestIdRef.current) return;
 
     const savedOverride = localStorage.getItem('pecafacil_active_role') as AppRole | null;
     const finalRole = savedOverride || userData.role;
 
+    loadedUserIdRef.current = nextUserId;
+    loadingUserIdRef.current = null;
     setRole(finalRole);
     setNome(userData.nome || (nextSession.user.email ? nextSession.user.email.split('@')[0] : 'Usuário'));
     setLoading(false);
@@ -91,7 +131,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshUser = async () => {
     const { data: { session: curSession } } = await supabase.auth.getSession();
-    await applySession(curSession);
+    await applySession(curSession, 'MANUAL_REFRESH');
   };
 
   useEffect(() => {
@@ -104,9 +144,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, nextSession) => {
+      (event, nextSession) => {
         setTimeout(() => {
-          if (!cancelled) void applySession(nextSession);
+          if (!cancelled) void applySession(nextSession, event);
         }, 0);
       }
     );
