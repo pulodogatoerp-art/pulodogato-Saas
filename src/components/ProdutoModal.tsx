@@ -9,7 +9,11 @@ import { toast } from '@/hooks/use-toast';
 import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { compressImageToWebP, formatFileSize } from '@/lib/image-compress';
-import { buscarDadosPorReferencia } from '@/services/referenciaPecaService';
+import {
+  buscarDadosPorReferencia,
+  buscarAplicacaoResumida,
+  type SugestaoAplicacao,
+} from '@/services/referenciaPecaService';
 
 const categoriasDefault = ['Filtros', 'Freios', 'Suspensão', 'Motor', 'Arrefecimento'];
 const tiposVeiculo = ['Carro', 'Moto', 'Pesado', 'Agrícola'];
@@ -136,6 +140,18 @@ export default function ProdutoModal({
   const [compressionInfo, setCompressionInfo] = useState<string | null>(null);
   const [buscandoRef, setBuscandoRef] = useState(false);
   const [refInfo, setRefInfo] = useState<string | null>(null);
+  const [buscandoAplicacao, setBuscandoAplicacao] = useState(false);
+  const [sugestoesAplicacao, setSugestoesAplicacao] = useState<SugestaoAplicacao[]>([]);
+  const [showSugestoesAplicacao, setShowSugestoesAplicacao] = useState(false);
+  const [aplicacaoInfo, setAplicacaoInfo] = useState<string | null>(null);
+  const aplicacaoDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aplicacaoReqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (aplicacaoDebounceRef.current) clearTimeout(aplicacaoDebounceRef.current);
+    };
+  }, []);
 
   const getInitialForm = () => {
     if (produto) {
@@ -269,6 +285,85 @@ export default function ProdutoModal({
     } finally {
       setBuscandoRef(false);
     }
+  };
+
+  const isPlaceholderAplicacao = (val: string) =>
+    !val.trim() || val.trim().toLowerCase().startsWith('a definir');
+
+  const handleBuscarAplicacao = async (options?: {
+    autoFillIfEmpty?: boolean;
+    termoOverride?: string;
+    showEmptyToast?: boolean;
+  }) => {
+    const reqId = ++aplicacaoReqRef.current;
+    const termo = options?.termoOverride ?? form.aplicacao;
+    const temContexto =
+      form.codigoFabrica.trim().length >= 2 ||
+      form.nome.trim().length >= 2 ||
+      termo.trim().length >= 2;
+
+    if (!temContexto) {
+      if (options?.showEmptyToast) {
+        toast({
+          title: 'Informe o nome, código ou veículo',
+          description: 'Digite um modelo (ex: Gol, Onix, Hilux) ou código da peça para buscar a aplicação resumida.',
+        });
+      }
+      return;
+    }
+
+    setBuscandoAplicacao(true);
+    try {
+      const lista = await buscarAplicacaoResumida({
+        codigoFabrica: form.codigoFabrica,
+        nome: form.nome,
+        marca: form.marca,
+        termo: isPlaceholderAplicacao(termo) ? '' : termo,
+        tipoVeiculo: form.tipoVeiculo,
+      });
+      if (reqId !== aplicacaoReqRef.current) return;
+
+      setSugestoesAplicacao(lista);
+      if (lista.length > 0) {
+        setShowSugestoesAplicacao(true);
+        if (options?.autoFillIfEmpty && isPlaceholderAplicacao(form.aplicacao)) {
+          setForm((f: any) => ({ ...f, aplicacao: lista[0].texto }));
+          setAplicacaoInfo(`Aplicação resumida preenchida (${lista[0].detalhe}).`);
+        }
+      } else {
+        setShowSugestoesAplicacao(false);
+        if (options?.showEmptyToast) {
+          toast({
+            title: 'Nenhuma aplicação resumida encontrada',
+            description: 'Tente digitar o modelo do veículo (ex: Gol, Onix, Hilux, Strada).',
+          });
+        }
+      }
+    } finally {
+      if (reqId === aplicacaoReqRef.current) {
+        setBuscandoAplicacao(false);
+      }
+    }
+  };
+
+  const selecionarAplicacao = (s: SugestaoAplicacao) => {
+    setForm((f: any) => ({ ...f, aplicacao: s.texto }));
+    setAplicacaoInfo(`Aplicação resumida selecionada (${s.detalhe}).`);
+    setShowSugestoesAplicacao(false);
+  };
+
+  const adicionarAplicacao = (s: SugestaoAplicacao) => {
+    setForm((f: any) => {
+      const atual = (f.aplicacao || '').trim();
+      if (!atual || isPlaceholderAplicacao(atual)) {
+        return { ...f, aplicacao: s.texto };
+      }
+      if (atual.toLowerCase().includes(s.texto.toLowerCase())) {
+        return f;
+      }
+      return { ...f, aplicacao: `${atual} | ${s.texto}` };
+    });
+    setAplicacaoInfo(`Veículos adicionados (${s.detalhe}).`);
   };
 
   const handleAddCategory = () => {
@@ -837,17 +932,112 @@ export default function ProdutoModal({
               </select>
             </div>
 
-            <div className="col-span-2">
-              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
-                Aplicação / Modelos Compatíveis
-              </label>
-              <input
-                name="aplicacao"
-                value={form.aplicacao}
-                onChange={handleChange}
-                placeholder="Ex: FIAT UNO 1985 A 2013 3P/5P"
-                className={inputClass}
-              />
+            <div className="col-span-2 relative">
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                  Aplicação / Modelos Compatíveis
+                </label>
+                <span className="text-[10px] text-primary font-medium">
+                  Busca resumida automática
+                </span>
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  name="aplicacao"
+                  value={form.aplicacao}
+                  onFocus={() => {
+                    void handleBuscarAplicacao({ autoFillIfEmpty: true });
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAplicacaoInfo(null);
+                    handleChange(e);
+                    if (aplicacaoDebounceRef.current) clearTimeout(aplicacaoDebounceRef.current);
+                    if (val.trim().length >= 2) {
+                      aplicacaoDebounceRef.current = setTimeout(() => {
+                        void handleBuscarAplicacao({ autoFillIfEmpty: false, termoOverride: val });
+                      }, 250);
+                    } else if (!form.codigoFabrica.trim() && !form.nome.trim()) {
+                      setSugestoesAplicacao([]);
+                      setShowSugestoesAplicacao(false);
+                    }
+                  }}
+                  onBlur={() => {
+                    setTimeout(() => setShowSugestoesAplicacao(false), 180);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleBuscarAplicacao({ autoFillIfEmpty: true, showEmptyToast: true });
+                    } else if (e.key === 'Escape') {
+                      setShowSugestoesAplicacao(false);
+                    }
+                  }}
+                  placeholder="Digite o modelo/veículo ou clique aqui para buscar resumo (Ex: Gol G5, Onix, Hilux)"
+                  className={cn(inputClass, 'flex-1')}
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void handleBuscarAplicacao({ autoFillIfEmpty: true, showEmptyToast: true })}
+                  disabled={buscandoAplicacao}
+                  title="Buscar aplicação resumida dos veículos compatíveis"
+                  className="px-2.5 py-2 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-xs font-semibold flex items-center gap-1 shrink-0 transition-colors disabled:opacity-50"
+                >
+                  {buscandoAplicacao ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                  <span className="hidden sm:inline">Buscar Resumo</span>
+                </button>
+              </div>
+              {aplicacaoInfo && (
+                <p className="text-[10px] text-emerald-600 font-medium mt-1 flex items-center gap-1">
+                  <Sparkles size={11} className="shrink-0" /> {aplicacaoInfo}
+                </p>
+              )}
+              {showSugestoesAplicacao && sugestoesAplicacao.length > 0 && (
+                <div className="mt-1.5 rounded-lg border bg-popover shadow-md overflow-hidden z-30">
+                  <div className="px-3 py-1.5 bg-muted/40 border-b flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
+                    <span>Sugestões de aplicação resumida ({sugestoesAplicacao.length})</span>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setShowSugestoesAplicacao(false)}
+                      className="text-muted-foreground hover:text-foreground"
+                      title="Fechar sugestões"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto divide-y">
+                    {sugestoesAplicacao.map((s, idx) => (
+                      <div key={`${s.fonte}-${idx}`} className="flex items-center gap-2 px-3 py-2 hover:bg-muted/40 transition-colors">
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => selecionarAplicacao(s)}
+                          className="flex-1 text-left min-w-0"
+                        >
+                          <p className="text-xs font-medium text-foreground truncate">{s.texto}</p>
+                          <p className="text-[10px] text-muted-foreground flex items-center gap-1.5 mt-0.5">
+                            <span className="inline-block px-1.5 py-0.2 rounded bg-primary/10 text-primary font-semibold">
+                              {s.fonte === 'catalogo_local' ? 'Catálogo' : s.fonte === 'referencia' ? 'Referência' : 'Veículos'}
+                            </span>
+                            <span className="truncate">{s.detalhe}</span>
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => adicionarAplicacao(s)}
+                          title="Adicionar à aplicação atual"
+                          className="px-2 py-1 rounded border text-[11px] font-semibold text-muted-foreground hover:text-primary hover:border-primary/40 shrink-0"
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
