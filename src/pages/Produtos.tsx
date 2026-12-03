@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   Search, Plus, Package, ChevronDown, ChevronRight, Edit2, Trash2,
   X, Loader2, Download, FileSpreadsheet, ShoppingCart, Tag, MapPin,
-  Check, ArrowRight, Layers, Eye
+  Check, ArrowRight, Layers, Eye, History
 } from 'lucide-react';
 import { useAppContext } from '@/components/Layout';
 import { cn } from '@/lib/utils';
@@ -10,6 +10,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from '@/hooks/use-toast';
 import ProdutoModal from '@/components/ProdutoModal';
+import { carregarHistoricoCustos, registrarCustoProduto } from '@/services/custoHistoricoService';
 import FiltroVeiculoPecas from '@/components/FiltroVeiculoPecas';
 import {
   EMPTY_VEHICLE_FILTER,
@@ -30,6 +31,7 @@ interface LoteDB {
   preco_custo: number;
   quantidade: number;
   data_entrada: string;
+  created_at?: string;
 }
 
 export interface ProdutoDB {
@@ -150,11 +152,17 @@ export default function Produtos() {
     queryFn: async () => {
       const { data, error } = await (supabase as any)
         .from('produtos')
-        .select('*, lotes(id, fornecedor, preco_custo, quantidade, data_entrada)')
+        .select('*, lotes(id, fornecedor, preco_custo, quantidade, data_entrada, created_at)')
         .order('nome');
       if (error) throw error;
       return (data ?? []) as ProdutoDB[];
     },
+  });
+
+  const { data: selectedCustos = [] } = useQuery({
+    queryKey: ['produto-custos', selectedProduto?.id],
+    queryFn: () => carregarHistoricoCustos(selectedProduto!.id, selectedProduto?.lotes),
+    enabled: isAdmin && !!selectedProduto?.id,
   });
 
   // Atualiza o produto selecionado se a lista mudar ou na inicialização
@@ -167,7 +175,9 @@ export default function Produtos() {
   const saveMutation = useMutation({
     mutationFn: async ({ id, ...payload }: Record<string, any>) => {
       const lote = payload._lote;
+      const custoRegistro = payload._custoRegistro;
       delete payload._lote;
+      delete payload._custoRegistro;
       delete payload.preco_custo;
       delete payload.frete_custo;
       delete payload.lotes;
@@ -187,9 +197,38 @@ export default function Produtos() {
         }
       }
 
+      let targetId = id as string | undefined;
+
       if (id) {
         const { error } = await (supabase as any).from('produtos').update(cleanPayload).eq('id', id);
         if (error) throw error;
+        const qtdLote = Math.max(0, Math.round(Number(lote?.quantidade || 0)));
+        const custoLote = Number(lote?.preco_custo || 0);
+        const fornLote = (lote?.fornecedor || cleanPayload.marca || '—').trim();
+        if (qtdLote > 0) {
+          await (supabase as any).from('lotes').insert({
+            produto_id: id,
+            fornecedor: fornLote,
+            preco_custo: custoLote,
+            quantidade: qtdLote,
+          });
+        } else if (custoLote > 0) {
+          const { data: ultimoLote } = await (supabase as any)
+            .from('lotes')
+            .select('preco_custo')
+            .eq('produto_id', id)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (!ultimoLote || Math.round(Number(ultimoLote.preco_custo || 0) * 100) !== Math.round(custoLote * 100)) {
+            await (supabase as any).from('lotes').insert({
+              produto_id: id,
+              fornecedor: fornLote,
+              preco_custo: custoLote,
+              quantidade: 0,
+            });
+          }
+        }
       } else {
         const { data: inserted, error } = await (supabase as any)
           .from('produtos')
@@ -197,6 +236,7 @@ export default function Produtos() {
           .select('id')
           .single();
         if (error) throw error;
+        targetId = inserted?.id;
         if (inserted && lote && (lote.fornecedor || lote.preco_custo > 0 || lote.quantidade > 0)) {
           await (supabase as any).from('lotes').insert({
             produto_id: inserted.id,
@@ -212,9 +252,14 @@ export default function Produtos() {
           }
         }
       }
+
+      if (targetId && custoRegistro && (custoRegistro.preco_custo > 0 || custoRegistro.frete_custo > 0)) {
+        await registrarCustoProduto(targetId, custoRegistro);
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['produtos'] });
+      queryClient.invalidateQueries({ queryKey: ['produto-custos'] });
       setModal(null);
       toast({ title: 'Produto salvo com sucesso!' });
     },
@@ -735,6 +780,34 @@ export default function Produtos() {
                     {selectedProduto.estoque_total.toFixed(2)} unidades
                   </span>
                 </div>
+                {isAdmin && selectedCustos.length > 0 && (
+                  <div className="pt-1.5 border-t space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground flex items-center gap-1">
+                        <History size={11} className="text-primary" />
+                        Último Custo (c/ Frete):
+                      </span>
+                      <span className="font-bold text-foreground">
+                        {selectedCustos[0].custo_total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-muted/30 p-2 space-y-1">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Últimos 5 Custos
+                      </p>
+                      {selectedCustos.map((c, idx) => (
+                        <div key={`${c.data}-${idx}`} className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="text-muted-foreground truncate">
+                            {new Date(c.data).toLocaleDateString('pt-BR')} · Peça {c.preco_custo.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} + Frete {c.frete_custo.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                          </span>
+                          <span className="font-semibold text-foreground shrink-0">
+                            {c.custo_total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-start justify-between gap-2 py-1 border-t font-semibold text-sm">
                   <span className="text-muted-foreground">Preço Unitário:</span>
                   <span className="text-primary font-bold text-base">

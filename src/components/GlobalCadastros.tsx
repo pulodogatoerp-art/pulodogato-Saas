@@ -5,6 +5,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useCadastroModal } from '@/contexts/CadastroModalContext';
 import ProdutoModal from '@/components/ProdutoModal';
 import ClienteModal from '@/components/ClienteModal';
+import { registrarCustoProduto } from '@/services/custoHistoricoService';
 
 const COLUNAS_VALIDAS_PRODUTOS = [
   'codigo', 'codigo_fabrica', 'codigo_interno', 'nome', 'marca', 'aplicacao',
@@ -40,7 +41,9 @@ export default function GlobalCadastros() {
     setSavingProduto(true);
     try {
       const lote = data._lote;
+      const custoRegistro = data._custoRegistro;
       delete data._lote;
+      delete data._custoRegistro;
       delete data.preco_custo;
       delete data.frete_custo;
 
@@ -78,13 +81,29 @@ export default function GlobalCadastros() {
         if (error) throw error;
         savedProduct = updated;
 
-        if (qtdLote > 0 || custoLote > 0) {
+        if (qtdLote > 0) {
           await (supabase as any).from('lotes').insert({
             produto_id: produtoData.id,
             fornecedor: fornLote,
             preco_custo: custoLote,
             quantidade: qtdLote,
           });
+        } else if (custoLote > 0) {
+          const { data: ultimoLote } = await (supabase as any)
+            .from('lotes')
+            .select('preco_custo')
+            .eq('produto_id', produtoData.id)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (!ultimoLote || Math.round(Number(ultimoLote.preco_custo || 0) * 100) !== Math.round(custoLote * 100)) {
+            await (supabase as any).from('lotes').insert({
+              produto_id: produtoData.id,
+              fornecedor: fornLote,
+              preco_custo: custoLote,
+              quantidade: 0,
+            });
+          }
         }
 
         toast({
@@ -158,12 +177,17 @@ export default function GlobalCadastros() {
         }
       }
 
+      if (savedProduct?.id && custoRegistro && (custoRegistro.preco_custo > 0 || custoRegistro.frete_custo > 0)) {
+        await registrarCustoProduto(savedProduct.id, custoRegistro);
+      }
+
       // Invalida cache de produtos no React Query
       queryClient.invalidateQueries({ queryKey: ['produtos'] });
       queryClient.invalidateQueries({ queryKey: ['produtos-search'] });
       queryClient.invalidateQueries({ queryKey: ['produtos-categorias'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-produtos'] });
       queryClient.invalidateQueries({ queryKey: ['lotes'] });
+      queryClient.invalidateQueries({ queryKey: ['produto-custos'] });
 
       if (onProdutoSavedCallback) {
         onProdutoSavedCallback(savedProduct);

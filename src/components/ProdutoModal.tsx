@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Plus, X, Loader2, Calculator, FileText, TrendingUp, TrendingDown,
   Copy, Save, Upload, Link as LinkIcon, Image as ImageIcon, Sparkles, CheckCircle2, Trash2,
-  Minus, Maximize2, Package, Search
+  Minus, Maximize2, Package, Search, History, Truck
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from '@/hooks/use-toast';
@@ -14,6 +14,10 @@ import {
   buscarAplicacaoResumida,
   type SugestaoAplicacao,
 } from '@/services/referenciaPecaService';
+import {
+  carregarHistoricoCustos,
+  type CustoHistoricoItem,
+} from '@/services/custoHistoricoService';
 
 const categoriasDefault = ['Filtros', 'Freios', 'Suspensão', 'Motor', 'Arrefecimento'];
 const tiposVeiculo = ['Carro', 'Moto', 'Pesado', 'Agrícola'];
@@ -44,6 +48,14 @@ export interface ProdutoModalData {
   imagem_url?: string | null;
   imagens?: string[] | null;
   localizacao?: string | null;
+  lotes?: Array<{
+    id?: string;
+    fornecedor: string;
+    preco_custo: number;
+    quantidade: number;
+    data_entrada: string;
+    created_at?: string;
+  }>;
 }
 
 const parseNum = (val: string | number | undefined | null): number => {
@@ -146,6 +158,9 @@ export default function ProdutoModal({
   const [aplicacaoInfo, setAplicacaoInfo] = useState<string | null>(null);
   const aplicacaoDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const aplicacaoReqRef = useRef(0);
+  const [historicoCustos, setHistoricoCustos] = useState<CustoHistoricoItem[]>([]);
+  const [loadingCustos, setLoadingCustos] = useState(false);
+  const userEditedCostRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -230,7 +245,39 @@ export default function ProdutoModal({
         quantidadeInicial: produto.quantidade_inicial !== undefined ? String(produto.quantidade_inicial) : '',
       });
     }
+    userEditedCostRef.current = false;
   }, [produto?.id, produto?.codigo, markupPadrao]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!produto?.id) {
+      setHistoricoCustos([]);
+      return;
+    }
+
+    setLoadingCustos(true);
+    carregarHistoricoCustos(produto.id, produto.lotes)
+      .then((lista) => {
+        if (cancelled) return;
+        setHistoricoCustos(lista);
+        if (lista.length > 0 && !userEditedCostRef.current) {
+          const ultimo = lista[0];
+          setForm((f: any) => ({
+            ...f,
+            precoCusto: f.precoCusto ? f.precoCusto : ultimo.preco_custo.toFixed(2),
+            freteCusto: f.freteCusto ? f.freteCusto : ultimo.frete_custo.toFixed(2),
+            fornecedor: f.fornecedor.trim() ? f.fornecedor : (ultimo.fornecedor !== '—' ? ultimo.fornecedor : f.fornecedor),
+          }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCustos(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [produto?.id]);
 
   useEffect(() => {
     if (!produto && (form.nome || form.codigoFabrica || form.precoVenda)) {
@@ -381,6 +428,9 @@ export default function ProdutoModal({
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
+    if (name === 'precoCusto' || name === 'freteCusto') {
+      userEditedCostRef.current = true;
+    }
     setForm(f => {
       const updated = { ...f, [name]: value };
       if (['precoCusto', 'freteCusto', 'markup', 'icms', 'ipi', 'pis', 'cofins'].includes(name)) {
@@ -399,6 +449,31 @@ export default function ProdutoModal({
         }
       }
       return updated;
+    });
+  };
+
+  const handleAplicarCustoHistorico = (item: CustoHistoricoItem) => {
+    userEditedCostRef.current = true;
+    setForm((f: any) => {
+      const markup = parseNum(f.markup);
+      const icms = parseNum(f.icms);
+      const ipi = parseNum(f.ipi);
+      const pis = parseNum(f.pis);
+      const cofins = parseNum(f.cofins);
+      const custo = item.preco_custo + item.frete_custo;
+      const totalImpostos = icms + ipi + pis + cofins;
+      const precoVenda = custo > 0 ? (custo * (1 + totalImpostos / 100) * (1 + markup / 100)).toFixed(2) : f.precoVenda;
+      return {
+        ...f,
+        precoCusto: item.preco_custo.toFixed(2),
+        freteCusto: item.frete_custo.toFixed(2),
+        fornecedor: item.fornecedor !== '—' ? item.fornecedor : f.fornecedor,
+        precoVenda,
+      };
+    });
+    toast({
+      title: 'Custo aplicado na formação de preço',
+      description: `Peça ${fmt(item.preco_custo)} + Frete ${fmt(item.frete_custo)} = ${fmt(item.custo_total)}`,
     });
   };
 
@@ -521,6 +596,13 @@ export default function ProdutoModal({
       _lote: {
         fornecedor: form.fornecedor.trim() || form.marca.trim() || '—',
         preco_custo: custoTotal,
+        quantidade: qtdInformada,
+      },
+      _custoRegistro: {
+        preco_custo: precoCustoNum,
+        frete_custo: freteCustoNum,
+        custo_total: custoTotal,
+        fornecedor: form.fornecedor.trim() || form.marca.trim() || '—',
         quantidade: qtdInformada,
       },
     });
@@ -1066,42 +1148,127 @@ export default function ProdutoModal({
               />
             </div>
 
-            {/* Preços e Estoque */}
-            <div>
-              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
-                Preço de Custo (R$)
-              </label>
-              <input
-                name="precoCusto"
-                value={form.precoCusto}
-                onChange={handleChange}
-                placeholder="0,00"
-                className={inputClass}
-              />
-            </div>
+            {/* Formação de Custo & Preço (com Frete + Últimos 5 Custos) */}
+            <div className="col-span-2 rounded-xl border bg-muted/20 p-3 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                  <Truck size={13} className="text-primary" /> Formação de Custo (Peça + Frete)
+                </span>
+                {calc.custo > 0 && (
+                  <span className="text-[11px] font-bold text-foreground">
+                    Total: {fmt(calc.custo)}
+                  </span>
+                )}
+              </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
-                Markup Padrão (%)
-              </label>
-              <input
-                name="markup"
-                value={form.markup}
-                onChange={handleChange}
-                className={inputClass}
-              />
-            </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
+                    Preço de Custo Peça (R$)
+                  </label>
+                  <input
+                    name="precoCusto"
+                    value={form.precoCusto}
+                    onChange={handleChange}
+                    placeholder="0,00"
+                    className={inputClass}
+                  />
+                </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
-                Preço de Venda (R$)
-              </label>
-              <input
-                name="precoVenda"
-                value={form.precoVenda}
-                onChange={handleChange}
-                className={cn(inputClass, 'font-bold text-primary')}
-              />
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
+                    Frete na Formação (R$)
+                  </label>
+                  <input
+                    name="freteCusto"
+                    value={form.freteCusto}
+                    onChange={handleChange}
+                    placeholder="0,00"
+                    className={inputClass}
+                  />
+                </div>
+
+                <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background border px-3 py-1.5 text-[11px]">
+                  <span className="text-muted-foreground">
+                    Peça <strong className="text-foreground">{fmt(parseNum(form.precoCusto))}</strong> + Frete{' '}
+                    <strong className="text-foreground">{fmt(parseNum(form.freteCusto))}</strong> ={' '}
+                    <strong className="text-primary">Custo Total {fmt(calc.custo)}</strong>
+                  </span>
+                  {calc.precoSugerido > 0 && (
+                    <span className="text-muted-foreground">
+                      Sugerido: <strong className="text-foreground">{fmt(calc.precoSugerido)}</strong>
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
+                    Markup Padrão (%)
+                  </label>
+                  <input
+                    name="markup"
+                    value={form.markup}
+                    onChange={handleChange}
+                    className={inputClass}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
+                    Preço de Venda (R$)
+                  </label>
+                  <input
+                    name="precoVenda"
+                    value={form.precoVenda}
+                    onChange={handleChange}
+                    className={cn(inputClass, 'font-bold text-primary')}
+                  />
+                </div>
+              </div>
+
+              {isAdmin && produto?.id && (loadingCustos || historicoCustos.length > 0) && (
+                <div className="pt-2 border-t space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
+                    <span className="flex items-center gap-1">
+                      <History size={12} className="text-primary" /> Últimos 5 Custos Salvos
+                    </span>
+                    {loadingCustos && <Loader2 size={11} className="animate-spin" />}
+                  </div>
+                  <div className="space-y-1 max-h-36 overflow-y-auto">
+                    {historicoCustos.map((h, idx) => (
+                      <div
+                        key={`${h.data}-${idx}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-foreground">{fmt(h.custo_total)}</span>
+                            <span className="text-muted-foreground">
+                              (Peça {fmt(h.preco_custo)} + Frete {fmt(h.frete_custo)})
+                            </span>
+                            {idx === 0 && (
+                              <span className="px-1.5 py-0.2 rounded bg-primary/10 text-primary text-[10px] font-bold">
+                                Atual
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-muted-foreground truncate">
+                            {new Date(h.data).toLocaleDateString('pt-BR')} · {h.fornecedor}
+                            {h.quantidade > 0 ? ` · ${h.quantidade} un` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleAplicarCustoHistorico(h)}
+                          className="px-2 py-0.5 rounded border text-[10px] font-semibold hover:bg-muted hover:text-primary shrink-0"
+                        >
+                          Usar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
@@ -1183,7 +1350,9 @@ export default function ProdutoModal({
               </div>
             </div>
             <div className="rounded-xl border bg-muted/30 p-4 space-y-2">
-              <div className="flex justify-between text-sm"><span className="text-muted-foreground">Custo total</span><span className="font-semibold">{fmt(calc.custo)}</span></div>
+              <div className="flex justify-between text-xs"><span className="text-muted-foreground">Custo da peça</span><span className="font-medium">{fmt(parseNum(form.precoCusto))}</span></div>
+              <div className="flex justify-between text-xs"><span className="text-muted-foreground">Frete</span><span className="font-medium">{fmt(parseNum(form.freteCusto))}</span></div>
+              <div className="flex justify-between text-sm"><span className="text-muted-foreground">Custo total (Peça + Frete)</span><span className="font-semibold">{fmt(calc.custo)}</span></div>
               <div className="flex justify-between text-sm"><span className="text-muted-foreground">Impostos ({calc.totalImpostosPct.toFixed(2)}%)</span><span className="font-semibold">{fmt(calc.impostosValor)}</span></div>
               <div className="flex justify-between text-sm"><span className="text-muted-foreground">Preço negociado</span><span className="font-semibold">{fmt(calc.precoNegociado)}</span></div>
               <div className="h-px bg-border my-1" />
@@ -1201,6 +1370,30 @@ export default function ProdutoModal({
                 </span>
               </div>
             </div>
+            {isAdmin && historicoCustos.length > 0 && (
+              <div className="rounded-xl border bg-muted/20 p-3 space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                  <History size={12} className="text-primary" /> Últimos 5 Custos Salvos
+                </p>
+                {historicoCustos.map((h, idx) => (
+                  <div key={`calc-${h.data}-${idx}`} className="flex items-center justify-between text-[11px] py-1 border-b last:border-0 border-border/50">
+                    <span className="text-muted-foreground">
+                      {new Date(h.data).toLocaleDateString('pt-BR')} · {h.fornecedor}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">{fmt(h.custo_total)}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleAplicarCustoHistorico(h)}
+                        className="text-primary hover:underline font-semibold"
+                      >
+                        Usar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             {isAdmin && (
               <button
                 type="button"
