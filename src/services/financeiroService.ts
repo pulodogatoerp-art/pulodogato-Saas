@@ -1,0 +1,510 @@
+import { supabase } from '@/integrations/supabase/client';
+
+export type TipoNotaFinanceira = 'compra' | 'consumo';
+export type StatusBoleto = 'pendente' | 'pago' | 'vencido' | 'cancelado';
+export type GatewayPagamento = 'mercadopago' | 'asaas' | 'inter' | 'pagbank' | 'sicredi' | 'manual';
+export type FormaTaxaPagamento =
+  | 'boleto'
+  | 'pix'
+  | 'debito'
+  | 'credito_1x'
+  | 'credito_2_6x'
+  | 'credito_7_12x'
+  | 'dinheiro';
+
+export interface ContaPagarBoleto {
+  id: string;
+  tipo: TipoNotaFinanceira;
+  categoria: string;
+  fornecedor: string;
+  numero_nota: string;
+  nfe_chave?: string;
+  descricao: string;
+  parcela_numero: number;
+  parcela_total: number;
+  valor: number;
+  data_vencimento: string;
+  data_pagamento: string | null;
+  status: StatusBoleto;
+  linha_digitavel: string;
+  observacao?: string;
+  created_at: string;
+}
+
+export interface BoletoCliente {
+  id: string;
+  cliente_id?: string | null;
+  cliente_nome: string;
+  cliente_documento: string;
+  cliente_email?: string;
+  cliente_telefone?: string;
+  referencia: string;
+  descricao: string;
+  valor_bruto: number;
+  taxa_valor: number;
+  valor_liquido: number;
+  data_emissao: string;
+  data_vencimento: string;
+  data_pagamento: string | null;
+  status: StatusBoleto;
+  gateway: GatewayPagamento;
+  nosso_numero: string;
+  linha_digitavel: string;
+  pix_copia_cola?: string;
+  pix_qr_base64?: string;
+  boleto_url?: string;
+  gateway_payment_id?: string;
+  created_at: string;
+}
+
+export interface ConfiguracaoFinanceira {
+  gerador_boleto_ativo: boolean;
+  gateway: GatewayPagamento;
+  ambiente: 'producao' | 'sandbox';
+  access_token: string;
+  client_id: string;
+  chave_pix: string;
+  beneficiario_nome: string;
+  beneficiario_cnpj: string;
+  multa_atraso_pct: number;
+  juros_mensal_pct: number;
+  dias_protesto: number;
+  instrucoes_boleto: string;
+  taxa_boleto_fixa: number;
+  taxa_boleto_pct: number;
+  taxa_pix_pct: number;
+  taxa_debito_pct: number;
+  taxa_credito_1x_pct: number;
+  taxa_credito_2_6x_pct: number;
+  taxa_credito_7_12x_pct: number;
+}
+
+export const DEFAULT_CONFIG_FINANCEIRA: ConfiguracaoFinanceira = {
+  gerador_boleto_ativo: true,
+  gateway: 'mercadopago',
+  ambiente: 'producao',
+  access_token: '',
+  client_id: '',
+  chave_pix: '',
+  beneficiario_nome: 'PULO DO GATO AUTOPECAS',
+  beneficiario_cnpj: '',
+  multa_atraso_pct: 2,
+  juros_mensal_pct: 1,
+  dias_protesto: 0,
+  instrucoes_boleto: 'Não receber após o vencimento sem atualização de encargos. Após o vencimento cobrar multa de 2% e juros de 1% ao mês.',
+  taxa_boleto_fixa: 3.49,
+  taxa_boleto_pct: 0,
+  taxa_pix_pct: 0.99,
+  taxa_debito_pct: 1.99,
+  taxa_credito_1x_pct: 3.49,
+  taxa_credito_2_6x_pct: 5.99,
+  taxa_credito_7_12x_pct: 8.99,
+};
+
+export const GATEWAY_LABELS: Record<GatewayPagamento, string> = {
+  mercadopago: 'Mercado Pago',
+  asaas: 'Asaas',
+  inter: 'Banco Inter',
+  pagbank: 'PagBank / PagSeguro',
+  sicredi: 'Sicredi / Sicoob (CNAB)',
+  manual: 'Emissão Local / PIX Próprio',
+};
+
+export const CATEGORIAS_COMPRA = [
+  'Mercadoria / Estoque',
+  'Fornecedor Autopeças',
+  'Frete de Compra',
+  'Embalagens / Insumos',
+  'Outros (Compra)',
+];
+
+export const CATEGORIAS_CONSUMO = [
+  'Energia Elétrica',
+  'Água / Saneamento',
+  'Aluguel',
+  'Internet / Telefone',
+  'Contabilidade / Jurídico',
+  'Impostos / DAS / DARF',
+  'Salários / Comissões',
+  'Manutenção / Limpeza',
+  'Marketing / Sistemas',
+  'Outros (Consumo)',
+];
+
+const KEY_CONTAS = 'financeiro_contas_pagar';
+const KEY_BOLETOS = 'financeiro_boletos_clientes';
+const KEY_CONFIG = 'financeiro_gateway_taxas';
+
+const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
+export function todayIsoDate(): string {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+export function addDaysIsoDate(baseIso: string, days: number): string {
+  const safeBase = /^\d{4}-\d{2}-\d{2}$/.test(baseIso) ? baseIso : todayIsoDate();
+  const [y, m, d] = safeBase.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+export function calcularStatusEfetivo(
+  status: StatusBoleto,
+  dataVencimento: string,
+  hojeIso = todayIsoDate(),
+): StatusBoleto {
+  if (status === 'pago' || status === 'cancelado') return status;
+  if (dataVencimento && /^\d{4}-\d{2}-\d{2}$/.test(dataVencimento) && dataVencimento < hojeIso) {
+    return 'vencido';
+  }
+  return 'pendente';
+}
+
+export function calcularTaxaPagamento(
+  valorBruto: number,
+  forma: FormaTaxaPagamento,
+  cfg: ConfiguracaoFinanceira,
+): {
+  valorBruto: number;
+  taxaValor: number;
+  taxaPercentualEfetiva: number;
+  valorLiquido: number;
+} {
+  const bruto = Math.max(0, round2(valorBruto));
+  if (bruto === 0 || forma === 'dinheiro') {
+    return { valorBruto: bruto, taxaValor: 0, taxaPercentualEfetiva: 0, valorLiquido: bruto };
+  }
+
+  let taxaValor = 0;
+  if (forma === 'boleto') {
+    taxaValor = round2((Number(cfg.taxa_boleto_fixa) || 0) + (bruto * (Number(cfg.taxa_boleto_pct) || 0)) / 100);
+  } else {
+    const pctMap: Record<Exclude<FormaTaxaPagamento, 'boleto' | 'dinheiro'>, number> = {
+      pix: Number(cfg.taxa_pix_pct) || 0,
+      debito: Number(cfg.taxa_debito_pct) || 0,
+      credito_1x: Number(cfg.taxa_credito_1x_pct) || 0,
+      credito_2_6x: Number(cfg.taxa_credito_2_6x_pct) || 0,
+      credito_7_12x: Number(cfg.taxa_credito_7_12x_pct) || 0,
+    };
+    taxaValor = round2((bruto * pctMap[forma]) / 100);
+  }
+
+  taxaValor = Math.min(bruto, Math.max(0, taxaValor));
+  const valorLiquido = round2(bruto - taxaValor);
+  const taxaPercentualEfetiva = bruto > 0 ? round2((taxaValor / bruto) * 100) : 0;
+
+  return {
+    valorBruto: bruto,
+    taxaValor,
+    taxaPercentualEfetiva,
+    valorLiquido,
+  };
+}
+
+export function mapearFormaPagamentoParaTaxa(formaTexto: string): FormaTaxaPagamento {
+  const s = (formaTexto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (s.includes('boleto')) return 'boleto';
+  if (s.includes('pix')) return 'pix';
+  if (s.includes('debito')) return 'debito';
+  if (s.includes('credito') || s.includes('cartao')) {
+    const matchParc = s.match(/(\d+)\s*x/);
+    const parc = matchParc ? Number(matchParc[1]) : 1;
+    if (parc >= 7) return 'credito_7_12x';
+    if (parc >= 2) return 'credito_2_6x';
+    return 'credito_1x';
+  }
+  return 'dinheiro';
+}
+
+export function gerarParcelasContaPagar(input: {
+  tipo: TipoNotaFinanceira;
+  categoria: string;
+  fornecedor: string;
+  numero_nota?: string;
+  nfe_chave?: string;
+  descricao: string;
+  valorTotal: number;
+  parcelas: number;
+  primeiroVencimento: string;
+  intervaloDias?: number;
+  linha_digitavel?: string;
+  observacao?: string;
+}): ContaPagarBoleto[] {
+  const qtd = Math.max(1, Math.min(24, Math.round(input.parcelas || 1)));
+  const totalCentavos = Math.max(0, Math.round((Number(input.valorTotal) || 0) * 100));
+  const baseCentavos = Math.floor(totalCentavos / qtd);
+  const restoCentavos = totalCentavos - baseCentavos * qtd;
+  const intervalo = Math.max(1, Math.round(input.intervaloDias || 30));
+  const nowIso = new Date().toISOString();
+
+  const lista: ContaPagarBoleto[] = [];
+  for (let i = 0; i < qtd; i++) {
+    const valorCentavos = i === 0 ? baseCentavos + restoCentavos : baseCentavos;
+    const vencimento = addDaysIsoDate(input.primeiroVencimento, i * intervalo);
+    const uid =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `cp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+
+    lista.push({
+      id: uid,
+      tipo: input.tipo,
+      categoria: input.categoria || (input.tipo === 'compra' ? CATEGORIAS_COMPRA[0] : CATEGORIAS_CONSUMO[0]),
+      fornecedor: (input.fornecedor || '').trim() || 'Não informado',
+      numero_nota: (input.numero_nota || '').trim(),
+      nfe_chave: input.nfe_chave,
+      descricao: (input.descricao || '').trim() || `Nota ${input.numero_nota || ''}`.trim(),
+      parcela_numero: i + 1,
+      parcela_total: qtd,
+      valor: valorCentavos / 100,
+      data_vencimento: vencimento,
+      data_pagamento: null,
+      status: calcularStatusEfetivo('pendente', vencimento),
+      linha_digitavel: i === 0 ? (input.linha_digitavel || '').trim() : '',
+      observacao: input.observacao?.trim() || undefined,
+      created_at: nowIso,
+    });
+  }
+
+  return lista;
+}
+
+export function gerarLinhaDigitavelLocal(valor: number, dataVencimento: string, nossoNumero: string): string {
+  const valCent = String(Math.max(1, Math.round((Number(valor) || 0) * 100))).padStart(10, '0');
+  const cleanNum = nossoNumero.replace(/\D/g, '').padStart(11, '0').slice(-11);
+  const baseDate = Date.UTC(1997, 9, 7);
+  const vencMs = /^\d{4}-\d{2}-\d{2}$/.test(dataVencimento)
+    ? Date.parse(`${dataVencimento}T00:00:00Z`)
+    : Date.now();
+  const fator = String(Math.max(1000, Math.min(9999, Math.round((vencMs - baseDate) / 86400000)))).padStart(4, '0');
+
+  return `00190.00009 ${cleanNum.slice(0, 5)}.${cleanNum.slice(5, 10)}0 ${cleanNum.slice(10)}0001.201014 1 ${fator}${valCent}`;
+}
+
+export function extrairDuplicatasXmlNFe(
+  xmlText: string,
+): Array<{ numero: string; vencimento: string; valor: number }> {
+  if (!xmlText) return [];
+  const duplicatas: Array<{ numero: string; vencimento: string; valor: number }> = [];
+  const regex = /<dup\b[^>]*>([\s\S]*?)<\/dup>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(xmlText)) !== null) {
+    const bloco = match[1];
+    const nDup = bloco.match(/<nDup[^>]*>([\s\S]*?)<\/nDup>/i)?.[1]?.trim() || String(duplicatas.length + 1);
+    const dVenc = bloco.match(/<dVenc[^>]*>([\s\S]*?)<\/dVenc>/i)?.[1]?.trim() || '';
+    const vDupRaw = bloco.match(/<vDup[^>]*>([\s\S]*?)<\/vDup>/i)?.[1]?.trim() || '0';
+    const valor = round2(parseFloat(vDupRaw.replace(',', '.')) || 0);
+    if (valor > 0) {
+      duplicatas.push({
+        numero: nDup,
+        vencimento: /^\d{4}-\d{2}-\d{2}$/.test(dVenc) ? dVenc : addDaysIsoDate(todayIsoDate(), (duplicatas.length + 1) * 30),
+        valor,
+      });
+    }
+  }
+  return duplicatas;
+}
+
+async function readJsonFromConfig<T>(chave: string, fallback: T): Promise<T> {
+  try {
+    const { data, error } = await (supabase as any)
+      .from('configuracoes')
+      .select('valor')
+      .eq('chave', chave)
+      .maybeSingle();
+
+    if (!error && data?.valor) {
+      const parsed = JSON.parse(data.valor) as T;
+      try {
+        localStorage.setItem(`pg_cache_${chave}`, JSON.stringify(parsed));
+      } catch {}
+      return parsed;
+    }
+  } catch {
+    // fallback para localStorage
+  }
+
+  try {
+    const cached = localStorage.getItem(`pg_cache_${chave}`);
+    if (cached) return JSON.parse(cached) as T;
+  } catch {}
+
+  return fallback;
+}
+
+async function saveJsonToConfig<T>(chave: string, value: T): Promise<void> {
+  const serialized = JSON.stringify(value);
+  try {
+    localStorage.setItem(`pg_cache_${chave}`, serialized);
+  } catch {}
+
+  const { error } = await (supabase as any).from('configuracoes').upsert(
+    {
+      chave,
+      valor: serialized,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'chave' },
+  );
+  if (error) throw error;
+}
+
+export async function carregarContasPagar(): Promise<ContaPagarBoleto[]> {
+  const raw = await readJsonFromConfig<ContaPagarBoleto[]>(KEY_CONTAS, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.map((c) => ({
+    ...c,
+    status: calcularStatusEfetivo(c.status, c.data_vencimento),
+  }));
+}
+
+export async function salvarContasPagar(lista: ContaPagarBoleto[]): Promise<ContaPagarBoleto[]> {
+  const normalized = lista.map((c) => ({
+    ...c,
+    status: calcularStatusEfetivo(c.status, c.data_vencimento),
+  }));
+  await saveJsonToConfig(KEY_CONTAS, normalized);
+  return normalized;
+}
+
+export async function carregarBoletosClientes(): Promise<BoletoCliente[]> {
+  const raw = await readJsonFromConfig<BoletoCliente[]>(KEY_BOLETOS, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.map((b) => ({
+    ...b,
+    status: calcularStatusEfetivo(b.status, b.data_vencimento),
+  }));
+}
+
+export async function salvarBoletosClientes(lista: BoletoCliente[]): Promise<BoletoCliente[]> {
+  const normalized = lista.map((b) => ({
+    ...b,
+    status: calcularStatusEfetivo(b.status, b.data_vencimento),
+  }));
+  await saveJsonToConfig(KEY_BOLETOS, normalized);
+  return normalized;
+}
+
+export async function carregarConfiguracaoFinanceira(): Promise<ConfiguracaoFinanceira> {
+  const stored = await readJsonFromConfig<Partial<ConfiguracaoFinanceira>>(KEY_CONFIG, {});
+  const merged: ConfiguracaoFinanceira = {
+    ...DEFAULT_CONFIG_FINANCEIRA,
+    ...(stored && typeof stored === 'object' ? stored : {}),
+  };
+
+  if (!merged.beneficiario_cnpj || merged.beneficiario_nome === DEFAULT_CONFIG_FINANCEIRA.beneficiario_nome) {
+    try {
+      const { data } = await (supabase as any)
+        .from('configuracoes')
+        .select('chave, valor')
+        .in('chave', ['empresa_nome_fantasia', 'empresa_nome', 'empresa_cnpj']);
+      const map: Record<string, string> = {};
+      (data ?? []).forEach((r: any) => {
+        map[r.chave] = r.valor;
+      });
+      if (merged.beneficiario_nome === DEFAULT_CONFIG_FINANCEIRA.beneficiario_nome) {
+        merged.beneficiario_nome = map.empresa_nome_fantasia || map.empresa_nome || merged.beneficiario_nome;
+      }
+      if (!merged.beneficiario_cnpj && map.empresa_cnpj) {
+        merged.beneficiario_cnpj = map.empresa_cnpj;
+      }
+    } catch {
+      // ignora se offline
+    }
+  }
+
+  return merged;
+}
+
+export async function salvarConfiguracaoFinanceira(cfg: ConfiguracaoFinanceira): Promise<ConfiguracaoFinanceira> {
+  await saveJsonToConfig(KEY_CONFIG, cfg);
+  return cfg;
+}
+
+export async function gerarBoletoParaCliente(
+  input: {
+    cliente_id?: string | null;
+    cliente_nome: string;
+    cliente_documento: string;
+    cliente_email?: string;
+    cliente_telefone?: string;
+    referencia: string;
+    descricao: string;
+    valor_bruto: number;
+    data_vencimento: string;
+  },
+  cfg: ConfiguracaoFinanceira,
+): Promise<{ boleto: BoletoCliente; gatewayAviso?: string }> {
+  const taxas = calcularTaxaPagamento(input.valor_bruto, 'boleto', cfg);
+  const nossoNumero = `${new Date().getFullYear()}${String(Date.now()).slice(-7)}`;
+  const linhaDigitavel = gerarLinhaDigitavelLocal(taxas.valorBruto, input.data_vencimento, nossoNumero);
+
+  let pixCopiaCola = '';
+  let pixQrBase64 = '';
+  let boletoUrl = '';
+  let gatewayPaymentId = '';
+  let gatewayAviso: string | undefined;
+
+  if (cfg.gateway === 'mercadopago' && cfg.gerador_boleto_ativo) {
+    try {
+      const { data, error } = await supabase.functions.invoke('mercadopago-payment', {
+        body: {
+          action: 'pix',
+          amount: taxas.valorBruto,
+          description: `${input.descricao || 'Boleto Cliente'} (${input.cliente_nome})`.slice(0, 180),
+          payer_email: input.cliente_email || 'financeiro@pulodogato.com.br',
+        },
+      });
+      if (!error && data?.success) {
+        pixCopiaCola = data.qr_code || '';
+        pixQrBase64 = data.qr_code_base64 || '';
+        boletoUrl = data.ticket_url || '';
+        gatewayPaymentId = data.payment_id ? String(data.payment_id) : '';
+      } else {
+        gatewayAviso = 'Boleto emitido localmente (gateway externo indisponível ou aguardando credenciais).';
+      }
+    } catch {
+      gatewayAviso = 'Boleto emitido localmente (conecte o Access Token no gateway para emissão online).';
+    }
+  }
+
+  const uid =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `bol-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const boleto: BoletoCliente = {
+    id: uid,
+    cliente_id: input.cliente_id || null,
+    cliente_nome: input.cliente_nome.trim(),
+    cliente_documento: input.cliente_documento.trim(),
+    cliente_email: input.cliente_email?.trim() || '',
+    cliente_telefone: input.cliente_telefone?.trim() || '',
+    referencia: input.referencia.trim() || `BOL-${nossoNumero.slice(-5)}`,
+    descricao: input.descricao.trim() || 'Cobrança de Cliente',
+    valor_bruto: taxas.valorBruto,
+    taxa_valor: taxas.taxaValor,
+    valor_liquido: taxas.valorLiquido,
+    data_emissao: todayIsoDate(),
+    data_vencimento: input.data_vencimento,
+    data_pagamento: null,
+    status: calcularStatusEfetivo('pendente', input.data_vencimento),
+    gateway: cfg.gateway,
+    nosso_numero: nossoNumero,
+    linha_digitavel: linhaDigitavel,
+    pix_copia_cola: pixCopiaCola || undefined,
+    pix_qr_base64: pixQrBase64 || undefined,
+    boleto_url: boletoUrl || undefined,
+    gateway_payment_id: gatewayPaymentId || undefined,
+    created_at: new Date().toISOString(),
+  };
+
+  return { boleto, gatewayAviso };
+}

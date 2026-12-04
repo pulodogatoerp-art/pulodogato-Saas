@@ -13,6 +13,15 @@ import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import ProdutoModal, { ProdutoModalData } from '@/components/ProdutoModal';
 import {
+  addDaysIsoDate,
+  carregarContasPagar,
+  extrairDuplicatasXmlNFe,
+  gerarParcelasContaPagar,
+  salvarContasPagar,
+  todayIsoDate,
+  type ContaPagarBoleto,
+} from '@/services/financeiroService';
+import {
   decodificarChaveAcesso,
   formatarChave44,
   formatarCnpj,
@@ -138,6 +147,10 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const [itemParaCadastrar, setItemParaCadastrar] = useState<{ item: NFeItem; index: number } | null>(null);
   const [isModalMinimizado, setIsModalMinimizado] = useState(false);
   const [savingModal, setSavingModal] = useState(false);
+  const [lancarBoletosFinanceiro, setLancarBoletosFinanceiro] = useState(true);
+  const [qtdBoletosNfe, setQtdBoletosNfe] = useState(1);
+  const [primeiroVencimentoNfe, setPrimeiroVencimentoNfe] = useState(() => addDaysIsoDate(todayIsoDate(), 30));
+  const [duplicatasXml, setDuplicatasXml] = useState<Array<{ numero: string; vencimento: string; valor: number }>>([]);
 
   // Estados do Histórico de Notas e Grade de Custos
   const [filtroHistorico, setFiltroHistorico] = useState('');
@@ -236,6 +249,15 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       setXmlText(xmlRetornado);
       const data = parseNFeXML(xmlRetornado);
       setNfeData(data);
+      const dups = extrairDuplicatasXmlNFe(xmlRetornado);
+      setDuplicatasXml(dups);
+      if (dups.length > 0) {
+        setQtdBoletosNfe(dups.length);
+        setPrimeiroVencimentoNfe(dups[0].vencimento);
+      } else {
+        setQtdBoletosNfe(1);
+        setPrimeiroVencimentoNfe(addDaysIsoDate(todayIsoDate(), 30));
+      }
       setStatus('preview');
 
       toast({
@@ -274,6 +296,15 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       setXmlText(text);
       const data = parseNFeXML(text);
       setNfeData(data);
+      const dups = extrairDuplicatasXmlNFe(text);
+      setDuplicatasXml(dups);
+      if (dups.length > 0) {
+        setQtdBoletosNfe(dups.length);
+        setPrimeiroVencimentoNfe(dups[0].vencimento);
+      } else {
+        setQtdBoletosNfe(1);
+        setPrimeiroVencimentoNfe(addDaysIsoDate(todayIsoDate(), 30));
+      }
       setStatus('preview');
     } catch (err: any) {
       toast({ title: 'Erro ao processar XML', description: err.message, variant: 'destructive' });
@@ -679,6 +710,53 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
         await (supabase as any).from('nfe_importadas').insert(nfePayload);
       }
 
+      if (lancarBoletosFinanceiro && nfeData.valorTotal > 0) {
+        try {
+          const usarDupsXml = duplicatasXml.length > 0 && duplicatasXml.length === qtdBoletosNfe;
+          const novosBoletos: ContaPagarBoleto[] = usarDupsXml
+            ? duplicatasXml.map((dup, idx) => ({
+                id:
+                  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                    ? crypto.randomUUID()
+                    : `nfe-dup-${Date.now()}-${idx}`,
+                tipo: 'compra',
+                categoria: 'Mercadoria / Estoque',
+                fornecedor: nfeData.emitenteNome || 'Fornecedor NF-e',
+                numero_nota: nfeData.numero || '',
+                nfe_chave: nfeData.chaveAcesso,
+                descricao: `NF-e Compra Nº ${nfeData.numero} (Dup ${dup.numero})`,
+                parcela_numero: idx + 1,
+                parcela_total: duplicatasXml.length,
+                valor: dup.valor,
+                data_vencimento: dup.vencimento,
+                data_pagamento: null,
+                status: dup.vencimento < todayIsoDate() ? 'vencido' : 'pendente',
+                linha_digitavel: '',
+                created_at: new Date().toISOString(),
+              }))
+            : gerarParcelasContaPagar({
+                tipo: 'compra',
+                categoria: 'Mercadoria / Estoque',
+                fornecedor: nfeData.emitenteNome || 'Fornecedor NF-e',
+                numero_nota: nfeData.numero || '',
+                nfe_chave: nfeData.chaveAcesso,
+                descricao: `NF-e Compra Nº ${nfeData.numero}`,
+                valorTotal: nfeData.valorTotal,
+                parcelas: qtdBoletosNfe,
+                primeiroVencimento: primeiroVencimentoNfe,
+              });
+
+          const existentes = await carregarContasPagar();
+          const semMesmaChave = nfeData.chaveAcesso
+            ? existentes.filter((c) => c.nfe_chave !== nfeData.chaveAcesso)
+            : existentes;
+          await salvarContasPagar([...novosBoletos, ...semMesmaChave]);
+          queryClient.invalidateQueries({ queryKey: ['financeiro-contas-pagar'] });
+        } catch (finErr) {
+          console.warn('Falha não bloqueante ao lançar boletos no financeiro:', finErr);
+        }
+      }
+
       // Invalida cache de produtos no React Query para aparecer imediatamente em /produtos e no balcão!
       queryClient.invalidateQueries({ queryKey: ['produtos'] });
       queryClient.invalidateQueries({ queryKey: ['produtos-search'] });
@@ -703,6 +781,8 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     setNfeData(null);
     setXmlText('');
     setAcoes([]);
+    setDuplicatasXml([]);
+    setQtdBoletosNfe(1);
     setChaveInput('');
     if (fileRef.current) fileRef.current.value = '';
   };
@@ -1333,6 +1413,60 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div className="rounded-xl border bg-muted/20 p-3.5 space-y-2.5">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={lancarBoletosFinanceiro}
+                onChange={(e) => setLancarBoletosFinanceiro(e.target.checked)}
+                className="h-4 w-4 rounded accent-primary"
+              />
+              <span className="text-xs sm:text-sm font-bold text-foreground flex items-center gap-1.5">
+                <DollarSign size={14} className="text-primary" />
+                Lançar Boletos desta Nota de Compra no Financeiro ({nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})
+              </span>
+              {duplicatasXml.length > 0 && (
+                <span className="ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                  {duplicatasXml.length} duplicata(s) lida(s) do XML
+                </span>
+              )}
+            </label>
+
+            {lancarBoletosFinanceiro && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                    Qtd. Boletos / Parcelas
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={24}
+                    value={qtdBoletosNfe}
+                    onChange={(e) => setQtdBoletosNfe(Math.max(1, Math.min(24, Number(e.target.value) || 1)))}
+                    className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                    1º Vencimento
+                  </label>
+                  <input
+                    type="date"
+                    value={primeiroVencimentoNfe}
+                    onChange={(e) => setPrimeiroVencimentoNfe(e.target.value)}
+                    className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div className="flex items-end text-[11px] text-muted-foreground pb-1">
+                  {duplicatasXml.length > 0 && duplicatasXml.length === qtdBoletosNfe
+                    ? `Vencimentos: ${duplicatasXml.map((d) => new Date(`${d.vencimento}T12:00:00`).toLocaleDateString('pt-BR')).join(', ')}`
+                    : `Será dividido em ${qtdBoletosNfe}x de ${(nfeData.valorTotal / qtdBoletosNfe).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} (a cada 30 dias)`}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end gap-3 pt-2">
