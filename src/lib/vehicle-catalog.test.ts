@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   EMPTY_VEHICLE_FILTER,
+  getGruposCaracteristicasPorTipo,
   hasActiveVehicleFilter,
+  hasCaracteristicaNoTexto,
   matchesVehicleFilter,
+  toggleCaracteristicaNaAplicacao,
   type VehicleFilterState,
 } from './vehicle-catalog';
 
@@ -71,5 +74,42 @@ describe('vehicle-catalog filter matching', () => {
     expect(
       matchesVehicleFilter(hiluxPart, makeFilter({ tracao: '4x2' })),
     ).toBe(false);
+  });
+
+  it('toggles characteristics cleanly in aplicacao text and integrates with search filters', () => {
+    let app = 'Toyota Hilux 2.8 2018-2023';
+    app = toggleCaracteristicaNaAplicacao(app, 'Automático');
+    app = toggleCaracteristicaNaAplicacao(app, 'Com Ar');
+    app = toggleCaracteristicaNaAplicacao(app, '4x4');
+    app = toggleCaracteristicaNaAplicacao(app, 'Dianteiro');
+
+    expect(hasCaracteristicaNoTexto(app, 'Automático')).toBe(true);
+    expect(hasCaracteristicaNoTexto(app, 'Com Ar')).toBe(true);
+    expect(hasCaracteristicaNoTexto(app, 'Sem Ar')).toBe(false);
+    expect(hasCaracteristicaNoTexto(app, '4x4')).toBe(true);
+    expect(hasCaracteristicaNoTexto(app, 'Dianteiro')).toBe(true);
+
+    expect(
+      matchesVehicleFilter(
+        { nome: 'Pastilha Freio', aplicacao: app },
+        makeFilter({ montadora: 'Toyota', veiculo: 'Hilux', cambio: 'automatico', ar: 'com_ar', tracao: '4x4' }),
+      ),
+    ).toBe(true);
+
+    app = toggleCaracteristicaNaAplicacao(app, 'Com Ar');
+    expect(hasCaracteristicaNoTexto(app, 'Com Ar')).toBe(false);
+    expect(app).toContain('Automático');
+    expect(app).toContain('4x4');
+  });
+
+  it('returns segment-specific characteristic groups (e.g. Agrícola vs Moto)', () => {
+    const idsAgro = getGruposCaracteristicasPorTipo('Agrícola').map((g) => g.id);
+    expect(idsAgro).toContain('cambio');
+    expect(idsAgro).toContain('agricola');
+    expect(idsAgro).not.toContain('motos');
+
+    const idsMoto = getGruposCaracteristicasPorTipo('Moto').map((g) => g.id);
+    expect(idsMoto).toContain('motos');
+    expect(idsMoto).not.toContain('agricola');
   });
 });

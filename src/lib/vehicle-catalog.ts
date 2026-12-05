@@ -275,3 +275,98 @@ export function getVeiculosForMontadora(montadora: string): string[] {
   }
   return Array.from(all).sort((a, b) => a.localeCompare(b, 'pt-BR'));
 }
+
+export interface GrupoCaracteristicas {
+  id: string;
+  titulo: string;
+  opcoes: string[];
+  tiposVeiculo?: string[];
+}
+
+export const GRUPOS_CARACTERISTICAS_PECA: GrupoCaracteristicas[] = [
+  { id: 'cambio', titulo: 'Câmbio', opcoes: ['Automático', 'Manual'] },
+  { id: 'ar', titulo: 'Ar-condicionado', opcoes: ['Com Ar', 'Sem Ar'] },
+  { id: 'tracao', titulo: 'Tração', opcoes: ['4x4', '4x2'] },
+  { id: 'posicao', titulo: 'Posição / Lado', opcoes: ['Dianteiro', 'Traseiro', 'Lado Direito', 'Lado Esquerdo'] },
+  { id: 'freio_direcao', titulo: 'Freio / Direção', opcoes: ['Com ABS', 'Sem ABS', 'Dir. Hidráulica', 'Dir. Elétrica'] },
+  { id: 'motor', titulo: 'Motor / Combustível', opcoes: ['Flex', 'Diesel', 'Gasolina', 'Turbo', '8V', '16V'] },
+  {
+    id: 'motos',
+    titulo: 'Motos',
+    tiposVeiculo: ['Moto'],
+    opcoes: ['Injetada', 'Carburada', 'Freio Disco', 'Freio Tambor', 'JASO MA2', 'Com O-Ring'],
+  },
+  {
+    id: 'pesado',
+    titulo: 'Linha Pesada / Diesel',
+    tiposVeiculo: ['Pesado'],
+    opcoes: ['Euro 3', 'Euro 5', 'Euro 6 / Arla', 'Freio Pneumático', '6x2 / 6x4'],
+  },
+  {
+    id: 'agricola',
+    titulo: 'Agrícola',
+    tiposVeiculo: ['Agrícola'],
+    opcoes: ['TDP 540/1000', 'Hidráulico', 'UTTO', 'Primário / Secundário', 'Kevlar'],
+  },
+];
+
+export function getGruposCaracteristicasPorTipo(tipoVeiculo?: string): GrupoCaracteristicas[] {
+  return GRUPOS_CARACTERISTICAS_PECA.filter(
+    (g) => !g.tiposVeiculo || (tipoVeiculo && g.tiposVeiculo.includes(tipoVeiculo)),
+  );
+}
+
+const CHAR_ACCENT_CLASS: Record<string, string> = {
+  a: '[aáàâã]',
+  e: '[eéèê]',
+  i: '[iíìî]',
+  o: '[oóòôõ]',
+  u: '[uúùû]',
+  c: '[cç]',
+};
+
+function buildFlexibleOptionRegex(opcao: string): RegExp {
+  const base = opcao
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  let pattern = '';
+  for (const ch of base) {
+    if (CHAR_ACCENT_CLASS[ch]) {
+      pattern += CHAR_ACCENT_CLASS[ch];
+    } else if (/\s/.test(ch)) {
+      pattern += '\\s+';
+    } else {
+      pattern += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${pattern}(?=$|[^\\p{L}\\p{N}])`, 'iu');
+}
+
+export function hasCaracteristicaNoTexto(aplicacao: string, opcao: string): boolean {
+  if (!aplicacao || !opcao) return false;
+  return buildFlexibleOptionRegex(opcao).test(aplicacao);
+}
+
+export function toggleCaracteristicaNaAplicacao(aplicacao: string, opcao: string): string {
+  const atual = (aplicacao || '').trim();
+  const ehPlaceholder = atual.toLowerCase().startsWith('a definir');
+
+  if (!atual || ehPlaceholder) {
+    return opcao;
+  }
+
+  if (hasCaracteristicaNoTexto(atual, opcao)) {
+    const regexGlobal = new RegExp(buildFlexibleOptionRegex(opcao).source, 'igu');
+    return atual
+      .replace(regexGlobal, '$1')
+      .replace(/\s*[·|]\s*(?=[·|]|$)/g, ' ')
+      .replace(/^\s*[·|\-/,]+\s*|\s*[·|\-/,]+\s*$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
+
+  return `${atual} · ${opcao}`;
+}

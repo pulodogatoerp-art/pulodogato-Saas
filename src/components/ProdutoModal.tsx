@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Plus, X, Loader2, Calculator, FileText, TrendingUp, TrendingDown,
   Copy, Save, Upload, Link as LinkIcon, Image as ImageIcon, Sparkles, CheckCircle2, Trash2,
-  Minus, Maximize2, Package, Search, History, Truck
+  Minus, Maximize2, Package, Search, History, Truck, Check, SlidersHorizontal
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from '@/hooks/use-toast';
@@ -18,6 +18,11 @@ import {
   carregarHistoricoCustos,
   type CustoHistoricoItem,
 } from '@/services/custoHistoricoService';
+import {
+  getGruposCaracteristicasPorTipo,
+  hasCaracteristicaNoTexto,
+  toggleCaracteristicaNaAplicacao,
+} from '@/lib/vehicle-catalog';
 
 const categoriasDefault = ['Filtros', 'Freios', 'Suspensão', 'Motor', 'Arrefecimento'];
 const tiposVeiculo = ['Carro', 'Moto', 'Pesado', 'Agrícola'];
@@ -1121,6 +1126,92 @@ export default function ProdutoModal({
                 </div>
               )}
             </div>
+
+            {/* Características / Opcionais da Peça (sincronizado com Aplicação e Filtros) */}
+            {(() => {
+              const grupos = getGruposCaracteristicasPorTipo(form.tipoVeiculo);
+              const marcadas = grupos.flatMap((g) => g.opcoes).filter((op) => hasCaracteristicaNoTexto(form.aplicacao, op));
+              return (
+                <div className="col-span-2 rounded-xl border bg-muted/20 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <SlidersHorizontal size={13} className="text-primary" />
+                      Características / Opcionais da Peça
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {marcadas.length > 0 && (
+                        <>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/10 text-primary">
+                            {marcadas.length} {marcadas.length === 1 ? 'marcada' : 'marcadas'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForm((f: any) => {
+                                let next = f.aplicacao;
+                                for (const op of marcadas) {
+                                  next = toggleCaracteristicaNaAplicacao(next, op);
+                                }
+                                return { ...f, aplicacao: next };
+                              });
+                            }}
+                            className="text-[11px] font-semibold text-muted-foreground hover:text-destructive flex items-center gap-0.5"
+                          >
+                            <X size={11} /> Limpar
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    {grupos.map((grupo) => (
+                      <div key={grupo.id} className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-muted-foreground min-w-[115px]">
+                          {grupo.titulo}:
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {grupo.opcoes.map((opcao) => {
+                            const checked = hasCaracteristicaNoTexto(form.aplicacao, opcao);
+                            return (
+                              <button
+                                key={opcao}
+                                type="button"
+                                aria-pressed={checked}
+                                onClick={() =>
+                                  setForm((f: any) => ({
+                                    ...f,
+                                    aplicacao: toggleCaracteristicaNaAplicacao(f.aplicacao, opcao),
+                                  }))
+                                }
+                                className={cn(
+                                  'inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-all select-none',
+                                  checked
+                                    ? 'border-primary bg-primary/10 text-primary shadow-xs'
+                                    : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground',
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    'flex h-3.5 w-3.5 items-center justify-center rounded border transition-colors',
+                                    checked
+                                      ? 'border-primary bg-primary text-primary-foreground'
+                                      : 'border-muted-foreground/40 bg-background',
+                                  )}
+                                >
+                                  {checked && <Check size={10} strokeWidth={3} />}
+                                </span>
+                                {opcao}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div>
               <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">
