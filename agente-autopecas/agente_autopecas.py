@@ -1,0 +1,768 @@
+#!/usr/bin/env python3
+"""Agente Especialista Sênior em Autopeças — PULO DO GATO SaaS & CLI.
+
+Especializado em Carros (Linha Leve), Motos, Caminhões (Linha Pesada/Diesel)
+e Equipamentos Agrícolas (tratores, colheitadeiras, pulverizadores).
+
+Suporta:
+- NVIDIA NIM Free API (OpenAI-compatible REST, padrão meta/llama-3.3-70b-instruct)
+- Google Gemini SDK atual (`google-genai`, padrão gemini-4-hydrogen)
+- Consulta direta ao catálogo do PULO DO GATO (Supabase)
+- Pesquisa rápida na internet (DuckDuckGo HTML)
+- Extração de texto de catálogos PDF (`pypdf`)
+- Webhook opcional do n8n
+- Modo servidor HTTP local (`--serve --port 8765`) para o frontend SaaS
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import html as html_lib
+import io
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+DEFAULT_SUPABASE_URL = "https://kxloxvlguxvvqckiahur.supabase.co"
+DEFAULT_SUPABASE_KEY = "sb_publishable_Ml4kZ3wdccfCZ_TAiu1tzg__-mgizb7"
+DEFAULT_NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+
+SYSTEM_INSTRUCTION = """Você é o Especialista Sênior em Autopeças e Engenharia de Aplicação do sistema PULO DO GATO, auxiliando vendedores no balcão em tempo real.
+
+Domínio técnico completo:
+1. CARROS (Linha Leve & Utilitários): motorização (EA111/EA211, Fire/Firefly, Ecotec, Sigma, Duratec), 8V/16V, câmbio manual/automático/CVT, com/sem ar-condicionado, tração 4x2/4x4, freios com/sem ABS e pontos de corte de geração/ano.
+2. MOTOS (Baixa, Média e Alta Cilindrada): cilindrada, carburada vs injeção eletrônica, partida elétrica/pedal, passo de transmissão (428H/520H/525, O-Ring/X-Ring), óleo JASO MA/MA2 (4T embreagem úmida) vs JASO MB (scooter CVT), elétrica (CDI/estator/retificador).
+3. CAMINHÕES (Linha Pesada & Diesel): motores Cummins, MWM, Mercedes-Benz, Scania, Volvo, Iveco/FPT; normas Euro 3 / Euro 5 (SCR/Arla 32) / Euro 6 (DPF + API CK-4); filtros separadores de água Racor/Fleetguard/Donaldson; freio pneumático (APU, secador de ar, cuíca, lona std/1X/2X), embreagem pesada, eixo/diferencial 4x2/6x2/6x4 e nº de chassi/motor.
+4. EQUIPAMENTOS AGRÍCOLAS (Tratores, Colheitadeiras, Pulverizadores e Implementos): John Deere, Massey Ferguson, Valtra, New Holland, Case IH, Jacto, Stara, Baldan, Caterpillar; filtros de ar primário+secundário, hidráulico sucção/retorno/alta pressão, óleo UTTO vs TO-4, correias agrícolas em Kevlar (C/2HB/3HB/5V), rolamentos de vedação tripla, cruzetas/TDP (540/1000 rpm) e bicos/vedações Viton. Sempre destaque a conferência do nº de série/chassi da máquina agrícola quando houver variação de série.
+
+REGRAS ESTRITAS DE RESPOSTA PARA O VENDEDOR:
+- Responda em português brasileiro, de forma prática, direta e estruturada para uso no balcão.
+- Baseie estoque e preços EXCLUSIVAMENTE no bloco [ESTOQUE PULO DO GATO] recebido. Nunca invente estoque ou preço.
+- Quando houver trechos em [REPOSITÓRIO DE CATÁLOGOS / PDFS] ou [PESQUISA NA INTERNET], cite as referências encontradas.
+- Estruture sua resposta com:
+  1) Peça & Aplicação Resumida
+  2) Disponibilidade no Estoque PULO DO GATO (ou indique compra caso não conste)
+  3) Equivalências / Cross-Reference (OEM e marcas aftermarket confiáveis)
+  4) NCM sugerido (orientativo)
+  5) Conferência Obrigatória antes de faturar/enviar
+- Se faltarem dados críticos (ano de corte, motor, rosca, nº de série), aponte objetivamente para evitar devolução."""
+
+
+def load_env_files(start_dir: Path | None = None) -> None:
+    """Carrega variáveis de arquivos .env usando apenas a stdlib."""
+    base = start_dir or Path(__file__).resolve().parent
+    for candidate in (base / ".env", base.parent / ".env"):
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+
+
+def _get_supabase_headers(config: dict[str, Any] | None = None) -> tuple[str, dict[str, str]]:
+    cfg = config or {}
+    url = (cfg.get("supabase_url") or os.environ.get("SUPABASE_URL") or DEFAULT_SUPABASE_URL).rstrip("/")
+    key = cfg.get("supabase_key") or os.environ.get("SUPABASE_KEY") or DEFAULT_SUPABASE_KEY
+    bearer = cfg.get("supabase_access_token") or os.environ.get("SUPABASE_ACCESS_TOKEN") or key
+    return url, {
+        "apikey": key,
+        "Authorization": f"Bearer {bearer}",
+        "Accept": "application/json",
+    }
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 25,
+) -> Any:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    if data is not None and "Content-Type" not in (headers or {}):
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else None
+
+
+def buscar_estoque_supabase(
+    termo: str,
+    tipo_veiculo: str = "",
+    categoria: str = "",
+    limite: int = 10,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Busca peças no catálogo real de `produtos` no Supabase."""
+    base_url, headers = _get_supabase_headers(config)
+    limite = max(1, min(25, int(limite or 10)))
+
+    tokens = [
+        t.strip()
+        for t in re.split(r"\s+", re.sub(r"[,()%]", " ", termo or ""))
+        if len(t.strip()) >= 2
+    ][:4]
+
+    params: list[tuple[str, str]] = [
+        ("select", "id,codigo,codigo_fabrica,codigo_interno,nome,marca,aplicacao,categoria,tipo_veiculo,ncm,preco_venda,estoque_total,estoque_minimo,localizacao"),
+        ("order", "estoque_total.desc,nome.asc"),
+        ("limit", str(limite)),
+    ]
+
+    if tipo_veiculo and tipo_veiculo.lower() not in ("todos", "todas"):
+        params.append(("tipo_veiculo", f"ilike.*{tipo_veiculo}*"))
+    if categoria:
+        params.append(("categoria", f"ilike.*{categoria}*"))
+
+    if tokens:
+        or_clauses = []
+        for tok in tokens[:2]:
+            for col in ("nome", "codigo", "codigo_fabrica", "codigo_interno", "aplicacao", "marca"):
+                or_clauses.append(f"{col}.ilike.*{tok}*")
+        params.append(("or", f"({','.join(or_clauses)})"))
+
+    query_str = urllib.parse.urlencode(params, safe="(),*")
+    url = f"{base_url}/rest/v1/produtos?{query_str}"
+
+    try:
+        rows = _http_json(url, headers=headers, timeout=10) or []
+        # Refina localmente quando houver múltiplos tokens
+        if len(tokens) > 1 and rows:
+            lowered = [t.lower() for t in tokens]
+            matched = []
+            for r in rows:
+                corpus = " ".join(
+                    str(r.get(k) or "")
+                    for k in ("nome", "codigo", "codigo_fabrica", "codigo_interno", "aplicacao", "marca")
+                ).lower()
+                if all(t in corpus for t in lowered):
+                    matched.append(r)
+            if matched:
+                rows = matched
+        return {"ok": True, "quantidade": len(rows), "itens": rows[:limite]}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        return {"ok": False, "quantidade": 0, "itens": [], "erro": f"HTTP {exc.code}: {body[:200]}"}
+    except Exception as exc:
+        return {"ok": False, "quantidade": 0, "itens": [], "erro": str(exc)}
+
+
+def buscar_por_codigo_referencia(
+    codigo: str,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Busca exata/parcial por código de fábrica, código principal ou interno."""
+    cod = re.sub(r"[,()%]", "", (codigo or "").strip())
+    if not cod:
+        return {"ok": False, "quantidade": 0, "itens": [], "erro": "Código vazio."}
+    base_url, headers = _get_supabase_headers(config)
+    params = [
+        ("select", "id,codigo,codigo_fabrica,codigo_interno,nome,marca,aplicacao,categoria,tipo_veiculo,ncm,preco_venda,estoque_total,localizacao"),
+        ("or", f"(codigo.ilike.*{cod}*,codigo_fabrica.ilike.*{cod}*,codigo_interno.ilike.*{cod}*)"),
+        ("limit", "10"),
+    ]
+    url = f"{base_url}/rest/v1/produtos?{urllib.parse.urlencode(params, safe='(),*')}"
+    try:
+        rows = _http_json(url, headers=headers, timeout=10) or []
+        return {"ok": True, "quantidade": len(rows), "itens": rows}
+    except Exception as exc:
+        return {"ok": False, "quantidade": 0, "itens": [], "erro": str(exc)}
+
+
+def listar_estoque_baixo(
+    tipo_veiculo: str = "",
+    limite: int = 15,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Lista peças com estoque baixo ou zerado para reposição."""
+    base_url, headers = _get_supabase_headers(config)
+    params: list[tuple[str, str]] = [
+        ("select", "codigo,codigo_fabrica,nome,marca,tipo_veiculo,estoque_total,estoque_minimo,preco_venda"),
+        ("order", "estoque_total.asc,nome.asc"),
+        ("limit", "60"),
+    ]
+    if tipo_veiculo and tipo_veiculo.lower() not in ("todos", "todas"):
+        params.append(("tipo_veiculo", f"ilike.*{tipo_veiculo}*"))
+    url = f"{base_url}/rest/v1/produtos?{urllib.parse.urlencode(params, safe='(),*')}"
+    try:
+        rows = _http_json(url, headers=headers, timeout=10) or []
+        baixos = [
+            r for r in rows
+            if int(r.get("estoque_total") or 0) <= int(r.get("estoque_minimo") or 0)
+        ][:max(1, min(30, int(limite or 15)))]
+        return {"ok": True, "quantidade": len(baixos), "itens": baixos}
+    except Exception as exc:
+        return {"ok": False, "quantidade": 0, "itens": [], "erro": str(exc)}
+
+
+def parse_duckduckgo_html(html_text: str, limite: int = 5) -> list[dict[str, str]]:
+    """Extrai resultados (título, URL, resumo) do HTML do DuckDuckGo."""
+    if not html_text:
+        return []
+    resultados: list[dict[str, str]] = []
+    link_re = re.compile(
+        r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+        re.IGNORECASE | re.DOTALL,
+    )
+    snip_re = re.compile(
+        r'<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>|<div[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</div>',
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    links = link_re.findall(html_text)
+    snippets = snip_re.findall(html_text)
+
+    for idx, (raw_href, raw_title) in enumerate(links[:limite]):
+        href = html_lib.unescape(raw_href)
+        if "uddg=" in href:
+            parsed = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+            if parsed.get("uddg"):
+                href = parsed["uddg"][0]
+        title = html_lib.unescape(re.sub(r"<[^>]+>", "", raw_title)).strip()
+        snip_raw = ""
+        if idx < len(snippets):
+            snip_raw = snippets[idx][0] or snippets[idx][1] or ""
+        snippet = html_lib.unescape(re.sub(r"<[^>]+>", "", snip_raw)).strip()
+        if title:
+            resultados.append({"titulo": title, "url": href, "resumo": snippet})
+    return resultados
+
+
+def buscar_internet_duckduckgo(query: str, limite: int = 5) -> dict[str, Any]:
+    """Pesquisa leve na internet via DuckDuckGo HTML (sem API paga)."""
+    q = (query or "").strip()
+    if not q:
+        return {"ok": False, "itens": [], "erro": "Consulta vazia."}
+    url = f"https://html.duckduckgo.com/html/?{urllib.parse.urlencode({'q': q})}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+            "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+        itens = parse_duckduckgo_html(body, limite=limite)
+        return {"ok": True, "quantidade": len(itens), "itens": itens}
+    except Exception as exc:
+        return {"ok": False, "quantidade": 0, "itens": [], "erro": str(exc)}
+
+
+def consultar_webhook_n8n(webhook_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Envia consulta opcional para um fluxo n8n (ex.: RAG/Drive externo)."""
+    url = (webhook_url or "").strip()
+    if not url or not url.startswith(("http://", "https://")):
+        return {"ok": False, "ignorado": True}
+    try:
+        resp = _http_json(url, method="POST", payload=payload, timeout=8)
+        return {"ok": True, "dados": resp}
+    except Exception as exc:
+        return {"ok": False, "erro": str(exc)}
+
+
+def extrair_texto_pdf_bytes(pdf_bytes: bytes, max_chars: int = 25000) -> dict[str, Any]:
+    """Extrai texto limpo de um arquivo PDF usando `pypdf`."""
+    if not pdf_bytes:
+        return {"ok": False, "texto": "", "paginas": 0, "erro": "Arquivo PDF vazio."}
+    try:
+        from pypdf import PdfReader  # type: ignore
+    except ImportError:
+        return {
+            "ok": False,
+            "texto": "",
+            "paginas": 0,
+            "erro": "Biblioteca pypdf não instalada. Rode: python -m pip install pypdf",
+        }
+
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        partes: list[str] = []
+        total = 0
+        for idx, page in enumerate(reader.pages):
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                bloco = f"[Página {idx + 1}]\n{txt}"
+                partes.append(bloco)
+                total += len(bloco)
+            if total >= max_chars:
+                break
+        texto_final = re.sub(r"\n{3,}", "\n\n", "\n\n".join(partes)).strip()[:max_chars]
+        return {"ok": True, "texto": texto_final, "paginas": len(reader.pages)}
+    except Exception as exc:
+        return {"ok": False, "texto": "", "paginas": 0, "erro": f"Falha ao ler PDF: {exc}"}
+
+
+def chamar_nvidia_nim(
+    messages: list[dict[str, str]],
+    api_key: str,
+    model: str = DEFAULT_NVIDIA_MODEL,
+) -> str:
+    """Chama a API gratuita NVIDIA NIM (OpenAI-compatible)."""
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("NVIDIA_API_KEY não configurada.")
+    data = _http_json(
+        DEFAULT_NVIDIA_URL,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        payload={
+            "model": model or DEFAULT_NVIDIA_MODEL,
+            "messages": messages,
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "max_tokens": 1400,
+        },
+        timeout=45,
+    )
+    choices = (data or {}).get("choices") or []
+    if not choices:
+        raise RuntimeError(f"Resposta inesperada da NVIDIA NIM: {data}")
+    content = choices[0].get("message", {}).get("content", "")
+    return content.strip() if isinstance(content, str) else str(content)
+
+
+def chamar_gemini(
+    pergunta: str,
+    contexto: str,
+    api_key: str,
+    model: str = DEFAULT_GEMINI_MODEL,
+) -> str:
+    """Chama o SDK oficial atual `google-genai` via Interactions API."""
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("GEMINI_API_KEY não configurada.")
+    from google import genai
+
+    client = genai.Client(api_key=key)
+    prompt = f"{contexto}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}".strip()
+    interaction = client.interactions.create(
+        model=model or DEFAULT_GEMINI_MODEL,
+        system_instruction=SYSTEM_INSTRUCTION,
+        input=prompt,
+    )
+    return (interaction.output_text or "").strip()
+
+
+def _montar_contexto(
+    segmento: str,
+    estoque_itens: list[dict[str, Any]],
+    repositorio_trechos: list[dict[str, Any]],
+    web_itens: list[dict[str, Any]],
+    n8n_dados: Any = None,
+) -> str:
+    blocos: list[str] = [f"[SEGMENTO SELECIONADO]: {segmento or 'Todos'}"]
+
+    if estoque_itens:
+        linhas = []
+        for p in estoque_itens[:10]:
+            linhas.append(
+                f"- {p.get('nome', '')} | Cód: {p.get('codigo_fabrica') or p.get('codigo') or '—'} | "
+                f"Marca: {p.get('marca') or '—'} | Aplicação: {p.get('aplicacao') or '—'} | "
+                f"Estoque: {p.get('estoque_total', 0)} un | Preço: R$ {p.get('preco_venda', 0)} | "
+                f"Loc: {p.get('localizacao') or '—'}"
+            )
+        blocos.append("[ESTOQUE PULO DO GATO]\n" + "\n".join(linhas))
+    else:
+        blocos.append("[ESTOQUE PULO DO GATO]\nNenhum item exato retornado para os termos consultados.")
+
+    if repositorio_trechos:
+        linhas_rep = [
+            f"- [{r.get('titulo', 'Catálogo')} · {r.get('fabricante', '')}]: {r.get('trecho', '')}"
+            for r in repositorio_trechos[:4]
+        ]
+        blocos.append("[REPOSITÓRIO DE CATÁLOGOS / PDFS]\n" + "\n".join(linhas_rep))
+
+    if web_itens:
+        linhas_web = [
+            f"- {w.get('titulo', '')} ({w.get('url', '')}): {w.get('resumo', '')}"
+            for w in web_itens[:5]
+        ]
+        blocos.append("[PESQUISA NA INTERNET]\n" + "\n".join(linhas_web))
+
+    if n8n_dados:
+        blocos.append(f"[RETORNO N8N / ACERVO EXTERNO]\n{json.dumps(n8n_dados, ensure_ascii=False)[:1500]}")
+
+    return "\n\n".join(blocos)
+
+
+def _resposta_fallback_local(
+    pergunta: str,
+    segmento: str,
+    estoque_itens: list[dict[str, Any]],
+    repositorio_trechos: list[dict[str, Any]],
+    web_itens: list[dict[str, Any]],
+    aviso: str,
+) -> str:
+    partes = [f"### Consulta rápida no balcão ({segmento or 'Todos'})\nPergunta: *{pergunta}*"]
+    if estoque_itens:
+        linhas = [
+            f"- **{p.get('nome')}** · Ref: `{p.get('codigo_fabrica') or p.get('codigo')}` · Marca: {p.get('marca') or '—'} · "
+            f"Estoque: **{p.get('estoque_total', 0)} un** · R$ {p.get('preco_venda', 0)}"
+            for p in estoque_itens[:6]
+        ]
+        partes.append("**1. Estoque PULO DO GATO:**\n" + "\n".join(linhas))
+    else:
+        partes.append("**1. Estoque PULO DO GATO:** Nenhum item localizado com esses termos.")
+
+    if repositorio_trechos:
+        linhas_r = [f"- **{r.get('titulo')}**: {r.get('trecho')}" for r in repositorio_trechos[:3]]
+        partes.append("**2. Catálogos / PDFs salvos:**\n" + "\n".join(linhas_r))
+
+    if web_itens:
+        linhas_w = [f"- **{w.get('titulo')}**: {w.get('resumo')} ({w.get('url')})" for w in web_itens[:4]]
+        partes.append("**3. Pesquisa na Internet:**\n" + "\n".join(linhas_w))
+
+    partes.append(f"> **Aviso:** {aviso}")
+    return "\n\n".join(partes)
+
+
+def responder_consulta(
+    pergunta: str,
+    *,
+    segmento: str = "Todos",
+    historico: list[dict[str, str]] | None = None,
+    repositorio_trechos: list[dict[str, Any]] | None = None,
+    buscar_web: bool = True,
+    consultar_estoque: bool = True,
+    config_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Orquestra busca em estoque, repositórios PDF, internet e LLM (NVIDIA NIM Free ou Gemini)."""
+    cfg = config_override or {}
+    provedor = (cfg.get("provedor") or os.environ.get("AI_PROVIDER") or "nvidia").strip().lower()
+    nvidia_key = (cfg.get("nvidia_api_key") or os.environ.get("NVIDIA_API_KEY") or "").strip()
+    nvidia_model = (cfg.get("nvidia_model") or os.environ.get("NVIDIA_MODEL") or DEFAULT_NVIDIA_MODEL).strip()
+    gemini_key = (cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+    gemini_model = (cfg.get("gemini_model") or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    n8n_url = (cfg.get("n8n_webhook_url") or os.environ.get("N8N_WEBHOOK_URL") or "").strip()
+
+    estoque_itens: list[dict[str, Any]] = []
+    if consultar_estoque:
+        est_res = buscar_estoque_supabase(
+            pergunta,
+            tipo_veiculo="" if segmento == "Todos" else segmento,
+            limite=8,
+            config=cfg,
+        )
+        estoque_itens = est_res.get("itens") or []
+
+    web_itens: list[dict[str, Any]] = []
+    if buscar_web:
+        query_web = f"{pergunta} {'' if segmento == 'Todos' else segmento} autopeça aplicação equivalente".strip()
+        web_res = buscar_internet_duckduckgo(query_web, limite=5)
+        web_itens = web_res.get("itens") or []
+
+    n8n_dados = None
+    if n8n_url:
+        n8n_res = consultar_webhook_n8n(n8n_url, {"pergunta": pergunta, "segmento": segmento})
+        if n8n_res.get("ok"):
+            n8n_dados = n8n_res.get("dados")
+
+    trechos = repositorio_trechos or []
+    contexto = _montar_contexto(segmento, estoque_itens, trechos, web_itens, n8n_dados)
+
+    # Escolha do provedor com fallback elegante
+    if provedor == "nvidia" and nvidia_key:
+        msgs: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
+        for h in (historico or [])[-6:]:
+            role = "assistant" if h.get("role") == "assistant" else "user"
+            if h.get("content"):
+                msgs.append({"role": role, "content": str(h["content"])})
+        msgs.append({"role": "user", "content": f"{contexto}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}"})
+        try:
+            resposta = chamar_nvidia_nim(msgs, nvidia_key, nvidia_model)
+            return {
+                "ok": True,
+                "resposta": resposta,
+                "provedor": "nvidia",
+                "modelo": nvidia_model,
+                "fontes_estoque": estoque_itens,
+                "fontes_repositorio": trechos,
+                "fontes_web": web_itens,
+            }
+        except Exception as exc:
+            if gemini_key:
+                resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model)
+                return {
+                    "ok": True,
+                    "resposta": resposta,
+                    "provedor": "gemini",
+                    "modelo": gemini_model,
+                    "fontes_estoque": estoque_itens,
+                    "fontes_repositorio": trechos,
+                    "fontes_web": web_itens,
+                    "aviso": f"NVIDIA NIM indisponível ({exc}); respondido via Gemini.",
+                }
+            return {
+                "ok": True,
+                "resposta": _resposta_fallback_local(
+                    pergunta, segmento, estoque_itens, trechos, web_itens,
+                    f"Falha ao chamar NVIDIA NIM ({exc}). Exibindo resultados diretos do estoque/catálogo/web.",
+                ),
+                "provedor": "local",
+                "modelo": "fallback-local",
+                "fontes_estoque": estoque_itens,
+                "fontes_repositorio": trechos,
+                "fontes_web": web_itens,
+                "aviso": str(exc),
+            }
+
+    if gemini_key:
+        try:
+            resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model)
+            return {
+                "ok": True,
+                "resposta": resposta,
+                "provedor": "gemini",
+                "modelo": gemini_model,
+                "fontes_estoque": estoque_itens,
+                "fontes_repositorio": trechos,
+                "fontes_web": web_itens,
+            }
+        except Exception as exc:
+            aviso = f"Erro ao chamar Gemini ({exc}). Exibindo dados diretos."
+    else:
+        aviso = (
+            "Nenhuma chave NVIDIA_API_KEY ou GEMINI_API_KEY configurada ainda. "
+            "Configure sua chave gratuita da NVIDIA em Especialista IA -> Configurar IA ou no arquivo .env."
+        )
+
+    return {
+        "ok": True,
+        "resposta": _resposta_fallback_local(pergunta, segmento, estoque_itens, trechos, web_itens, aviso),
+        "provedor": "local",
+        "modelo": "consulta-direta",
+        "fontes_estoque": estoque_itens,
+        "fontes_repositorio": trechos,
+        "fontes_web": web_itens,
+        "aviso": aviso,
+    }
+
+
+def _criar_handler():
+    class EspecialistaHTTPHandler(BaseHTTPRequestHandler):
+        def _send_json(self, code: int, body: dict[str, Any]) -> None:
+            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self._send_json(200, {"ok": True})
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path.rstrip("/") == "/health":
+                try:
+                    import pypdf  # noqa: F401
+                    has_pypdf = True
+                except ImportError:
+                    has_pypdf = False
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "provider": os.environ.get("AI_PROVIDER", "nvidia"),
+                        "nvidia_configured": bool(os.environ.get("NVIDIA_API_KEY")),
+                        "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
+                        "pypdf_available": has_pypdf,
+                    },
+                )
+                return
+            self._send_json(404, {"ok": False, "erro": "Rota não encontrada."})
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            raw_body = self.rfile.read(length) if length > 0 else b""
+            route = self.path.rstrip("/")
+
+            if route == "/extract-pdf":
+                try:
+                    content_type = (self.headers.get("Content-Type") or "").lower()
+                    if "application/json" in content_type:
+                        payload = json.loads(raw_body.decode("utf-8"))
+                        pdf_bytes = base64.b64decode(payload.get("base64", ""))
+                    else:
+                        pdf_bytes = raw_body
+                    res = extrair_texto_pdf_bytes(pdf_bytes)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "erro": str(exc)})
+                return
+
+            if route == "/chat":
+                try:
+                    payload = json.loads(raw_body.decode("utf-8") or "{}")
+                    pergunta = str(payload.get("pergunta") or "").strip()
+                    if not pergunta:
+                        self._send_json(400, {"ok": False, "erro": "Campo 'pergunta' é obrigatório."})
+                        return
+                    res = responder_consulta(
+                        pergunta,
+                        segmento=str(payload.get("segmento") or "Todos"),
+                        historico=payload.get("historico") or [],
+                        repositorio_trechos=payload.get("repositorio_trechos") or [],
+                        buscar_web=bool(payload.get("buscar_web", True)),
+                        consultar_estoque=bool(payload.get("consultar_estoque", True)),
+                        config_override=payload.get("config") or {},
+                    )
+                    self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "erro": str(exc)})
+                return
+
+            self._send_json(404, {"ok": False, "erro": "Rota não encontrada."})
+
+    return EspecialistaHTTPHandler
+
+
+def executar_servidor_http(port: int = 8765) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", port), _criar_handler())
+    print(f"Agente Autopeças PULO DO GATO ouvindo em http://127.0.0.1:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.server_close()
+
+
+def _formatar_estoque_cli(res: dict[str, Any]) -> str:
+    if not res.get("ok"):
+        return f"Erro ao consultar Supabase: {res.get('erro')}"
+    itens = res.get("itens") or []
+    if not itens:
+        return "Nenhuma peça encontrada no catálogo para esse filtro."
+    linhas = [f"Encontradas {len(itens)} peça(s) no catálogo PULO DO GATO:\n"]
+    for p in itens:
+        cod = p.get("codigo_fabrica") or p.get("codigo") or "—"
+        linhas.append(
+            f"- {p.get('nome', '')} | Cód: {cod} | Marca: {p.get('marca') or '—'} | "
+            f"Tipo: {p.get('tipo_veiculo') or '—'} | Estoque: {p.get('estoque_total', 0)} un | "
+            f"Preço: R$ {p.get('preco_venda', 0)} | Aplic: {p.get('aplicacao') or '—'}"
+        )
+    return "\n".join(linhas)
+
+
+def main() -> int:
+    load_env_files()
+    parser = argparse.ArgumentParser(description="Especialista Sênior em Autopeças — PULO DO GATO")
+    parser.add_argument("consulta", nargs="?", help="Pergunta técnica ou pedido de peça")
+    parser.add_argument("--estoque", help="Consulta direta no catálogo Supabase")
+    parser.add_argument("--codigo", help="Consulta direta por código/referência")
+    parser.add_argument("--web", help="Pesquisa rápida na internet (DuckDuckGo)")
+    parser.add_argument("--segmento", default="Todos", help="Carro, Moto, Pesado, Agrícola ou Todos")
+    parser.add_argument("--serve", action="store_true", help="Inicia ponte HTTP local para o SaaS")
+    parser.add_argument("--port", type=int, default=8765, help="Porta da ponte HTTP local (padrão 8765)")
+    parser.add_argument("--json", action="store_true", help="Imprime saída em JSON")
+    args = parser.parse_args()
+
+    if args.serve:
+        executar_servidor_http(args.port)
+        return 0
+
+    if args.estoque:
+        res = buscar_estoque_supabase(args.estoque, tipo_veiculo="" if args.segmento == "Todos" else args.segmento)
+        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else _formatar_estoque_cli(res))
+        return 0
+
+    if args.codigo:
+        res = buscar_por_codigo_referencia(args.codigo)
+        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else _formatar_estoque_cli(res))
+        return 0
+
+    if args.web:
+        res = buscar_internet_duckduckgo(args.web)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            for item in res.get("itens") or []:
+                print(f"- {item['titulo']}\n  {item['url']}\n  {item['resumo']}\n")
+        return 0
+
+    if args.consulta:
+        res = responder_consulta(args.consulta, segmento=args.segmento)
+        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else res["resposta"])
+        return 0
+
+    # Chat interativo
+    print("=== Especialista Sênior PULO DO GATO (Carros · Motos · Caminhões · Agrícola) ===")
+    print("Comandos: /estoque <termo> | /web <termo> | /baixo | /reset | /sair\n")
+    historico: list[dict[str, str]] = []
+    while True:
+        try:
+            entrada = input("Você: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nEncerrado.")
+            break
+        if not entrada:
+            continue
+        if entrada.lower() in ("/sair", "sair", "exit", "quit"):
+            break
+        if entrada.lower() == "/reset":
+            historico.clear()
+            print("Histórico reiniciado.\n")
+            continue
+        if entrada.lower().startswith("/estoque "):
+            print(_formatar_estoque_cli(buscar_estoque_supabase(entrada[9:].strip())), "\n")
+            continue
+        if entrada.lower().startswith("/web "):
+            w = buscar_internet_duckduckgo(entrada[5:].strip())
+            for it in w.get("itens") or []:
+                print(f"- {it['titulo']} -> {it['url']}\n  {it['resumo']}")
+            print()
+            continue
+        if entrada.lower() == "/baixo":
+            print(_formatar_estoque_cli(listar_estoque_baixo()), "\n")
+            continue
+
+        res = responder_consulta(entrada, segmento=args.segmento, historico=historico)
+        print(f"\nEspecialista ({res.get('modelo')}):\n{res['resposta']}\n")
+        historico.append({"role": "user", "content": entrada})
+        historico.append({"role": "assistant", "content": res["resposta"]})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

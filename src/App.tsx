@@ -9,6 +9,7 @@ import Produtos from "./pages/Produtos";
 import Clientes from "./pages/Clientes";
 import Orcamentos from "./pages/Orcamentos";
 import Vendas from "./pages/Vendas";
+import EspecialistaPecas from "./pages/EspecialistaPecas";
 import Financeiro from "./pages/Financeiro";
 import ImportarNFe from "./pages/ImportarNFe";
 import GestaoUsuarios from "./pages/GestaoUsuarios";
@@ -61,6 +62,7 @@ function AppRoutes() {
         <Route path="/clientes" element={<Clientes />} />
         <Route path="/orcamentos" element={<Orcamentos />} />
         <Route path="/vendas" element={<Vendas />} />
+        <Route path="/especialista-pecas" element={<EspecialistaPecas />} />
         <Route path="/financeiro" element={<Financeiro />} />
         <Route path="/importar-nfe" element={<ImportarNFe />} />
         <Route path="/historico-nfe" element={<ImportarNFe defaultTab="historico" />} />

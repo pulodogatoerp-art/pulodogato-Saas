@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Package, Users, FileText, ShoppingCart,
   DollarSign, ChevronLeft, ChevronRight, LogOut, Settings,
   Wrench, Menu, FileUp, ShieldCheck, Plug, Landmark, History,
-  Plus, UserPlus, PackagePlus
+  Plus, UserPlus, PackagePlus, Bot
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { UserRole } from '@/types';
@@ -32,6 +32,7 @@ const navItems = [
   { to: '/clientes', label: 'Clientes', icon: Users },
   { to: '/orcamentos', label: 'Orçamentos', icon: FileText },
   { to: '/vendas', label: 'Vendas', icon: ShoppingCart },
+  { to: '/especialista-pecas', label: 'Especialista IA', icon: Bot },
   { to: '/financeiro', label: 'Financeiro', icon: DollarSign },
   { to: '/importar-nfe', label: 'Importar NF-e', icon: FileUp },
   { to: '/historico-nfe', label: 'Histórico NF-e', icon: History },

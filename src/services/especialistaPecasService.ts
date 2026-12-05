@@ -1,0 +1,607 @@
+import { supabase } from '@/integrations/supabase/client';
+
+export type SegmentoPeca = 'Todos' | 'Carro' | 'Moto' | 'Pesado' | 'Agrícola';
+export type ProvedorEspecialistaIA = 'nvidia' | 'gemini';
+
+export interface DocumentoRepositorio {
+  id: string;
+  titulo: string;
+  fabricante: string;
+  segmento: SegmentoPeca;
+  tipo_arquivo: 'pdf' | 'texto' | 'tabela';
+  nome_arquivo?: string;
+  tags: string;
+  conteudo_texto: string;
+  tamanho_bytes: number;
+  paginas: number;
+  created_at: string;
+}
+
+export interface ConfiguracaoEspecialistaIA {
+  provedor: ProvedorEspecialistaIA;
+  nvidia_api_key: string;
+  nvidia_model: string;
+  gemini_api_key: string;
+  gemini_model: string;
+  python_server_url: string;
+  usar_busca_web: boolean;
+  usar_repositorio: boolean;
+  usar_estoque: boolean;
+  n8n_webhook_url: string;
+}
+
+export interface ItemEstoqueEncontrado {
+  id?: string;
+  codigo?: string;
+  codigo_fabrica?: string;
+  codigo_interno?: string;
+  nome: string;
+  marca?: string;
+  aplicacao?: string;
+  categoria?: string;
+  tipo_veiculo?: string;
+  ncm?: string;
+  preco_venda?: number;
+  estoque_total?: number;
+  localizacao?: string;
+}
+
+export interface FonteWebResultado {
+  titulo: string;
+  url: string;
+  resumo: string;
+}
+
+export interface TrechoRepositorioEncontrado {
+  id: string;
+  titulo: string;
+  fabricante: string;
+  segmento: SegmentoPeca;
+  trecho: string;
+  score: number;
+}
+
+export interface MensagemEspecialista {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  segmento: SegmentoPeca;
+  modelo?: string;
+  provedor?: string;
+  aviso?: string;
+  fontes_estoque?: ItemEstoqueEncontrado[];
+  fontes_repositorio?: TrechoRepositorioEncontrado[];
+  fontes_web?: FonteWebResultado[];
+  created_at: string;
+}
+
+export const NVIDIA_MODELS = [
+  { id: 'meta/llama-3.3-70b-instruct', label: 'Llama 3.3 70B Instruct (Recomendado · Grátis NVIDIA)' },
+  { id: 'qwen/qwen2.5-72b-instruct', label: 'Qwen 2.5 72B Instruct (Forte em técnico/catálogos)' },
+  { id: 'nvidia/llama-3.1-nemotron-70b-instruct', label: 'Nemotron 70B Instruct (NVIDIA)' },
+  { id: 'deepseek-ai/deepseek-r1', label: 'DeepSeek R1 (Raciocínio profundo)' },
+];
+
+export const DEFAULT_CONFIG_ESPECIALISTA: ConfiguracaoEspecialistaIA = {
+  provedor: 'nvidia',
+  nvidia_api_key: '',
+  nvidia_model: 'meta/llama-3.3-70b-instruct',
+  gemini_api_key: '',
+  gemini_model: 'gemini-4-hydrogen',
+  python_server_url: 'http://127.0.0.1:8765',
+  usar_busca_web: true,
+  usar_repositorio: true,
+  usar_estoque: true,
+  n8n_webhook_url: '',
+};
+
+const KEY_CONFIG = 'especialista_ia_config';
+const KEY_REPO = 'especialista_repositorio_docs';
+const MAX_DOCS = 40;
+const MAX_CHARS_DOC = 25000;
+
+const STOP_WORDS = new Set([
+  'qual', 'quais', 'para', 'com', 'sem', 'uma', 'uns', 'das', 'dos', 'que', 'tem',
+  'temos', 'estoque', 'preco', 'peca', 'pecas', 'usa', 'serve', 'ano', 'motor', 'favor',
+]);
+
+function normalize(text: string): string {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function tokenizeQuery(query: string): string[] {
+  return normalize(query)
+    .replace(/[,.;:!?()/\\[\]]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !STOP_WORDS.has(t))
+    .slice(0, 8);
+}
+
+export function buscarNoRepositorio(
+  docs: DocumentoRepositorio[],
+  pergunta: string,
+  segmento: SegmentoPeca = 'Todos',
+  limite = 4,
+): TrechoRepositorioEncontrado[] {
+  if (!docs.length || !pergunta.trim()) return [];
+  const tokens = tokenizeQuery(pergunta);
+  if (!tokens.length) return [];
+
+  const ranqueados: TrechoRepositorioEncontrado[] = [];
+
+  for (const doc of docs) {
+    if (segmento !== 'Todos' && doc.segmento !== 'Todos' && doc.segmento !== segmento) {
+      continue;
+    }
+
+    const metaNorm = normalize(`${doc.titulo} ${doc.fabricante} ${doc.tags}`);
+    const bodyNorm = normalize(doc.conteudo_texto);
+    let score = 0;
+    let firstHitIndex = -1;
+
+    for (const tok of tokens) {
+      if (metaNorm.includes(tok)) score += 3;
+      const idx = bodyNorm.indexOf(tok);
+      if (idx >= 0) {
+        score += 2;
+        if (firstHitIndex === -1 || idx < firstHitIndex) {
+          firstHitIndex = idx;
+        }
+      }
+    }
+
+    if (score <= 0) continue;
+
+    let trecho = '';
+    const textoOriginal = (doc.conteudo_texto || '').trim();
+    if (textoOriginal) {
+      const start = Math.max(0, (firstHitIndex >= 0 ? firstHitIndex : 0) - 160);
+      const slice = textoOriginal.slice(start, start + 650).trim();
+      trecho = `${start > 0 ? '...' : ''}${slice}${start + 650 < textoOriginal.length ? '...' : ''}`;
+    } else {
+      trecho = `${doc.titulo} (${doc.tags || doc.fabricante})`;
+    }
+
+    ranqueados.push({
+      id: doc.id,
+      titulo: doc.titulo,
+      fabricante: doc.fabricante,
+      segmento: doc.segmento,
+      trecho,
+      score,
+    });
+  }
+
+  return ranqueados.sort((a, b) => b.score - a.score).slice(0, limite);
+}
+
+export function extrairTextoPdfBasicoNavegador(buffer: ArrayBuffer): string {
+  try {
+    const bytes = new Uint8Array(buffer);
+    const decoded = new TextDecoder('latin1').decode(bytes);
+    const matches = decoded.match(/\(([^()]{3,200})\)/g) || [];
+    const limpo = matches
+      .map((m) => m.slice(1, -1).replace(/\\[nrt]/g, ' ').replace(/[^\x20-\x7EÀ-ÿ]/g, ' '))
+      .filter((s) => /[a-zA-Z0-9]{2}/.test(s))
+      .join(' ');
+    return limpo.replace(/\s{2,}/g, ' ').trim().slice(0, MAX_CHARS_DOC);
+  } catch {
+    return '';
+  }
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export async function extrairTextoArquivo(
+  file: File,
+  pythonServerUrl: string,
+): Promise<{ texto: string; paginas: number; metodo: 'python-pypdf' | 'navegador' | 'texto' }> {
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith('.pdf')) {
+    const txt = (await file.text()).trim().slice(0, MAX_CHARS_DOC);
+    return { texto: txt, paginas: 1, metodo: 'texto' };
+  }
+
+  const buffer = await file.arrayBuffer();
+  const baseUrl = (pythonServerUrl || '').trim().replace(/\/+$/, '');
+  if (baseUrl) {
+    try {
+      const resp = await fetch(`${baseUrl}/extract-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: file.name,
+          base64: arrayBufferToBase64(buffer),
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.ok && data?.texto) {
+          return {
+            texto: String(data.texto).slice(0, MAX_CHARS_DOC),
+            paginas: Number(data.paginas || 1),
+            metodo: 'python-pypdf',
+          };
+        }
+      }
+    } catch {
+      // cai para leitura básica no navegador
+    }
+  }
+
+  return {
+    texto: extrairTextoPdfBasicoNavegador(buffer),
+    paginas: 1,
+    metodo: 'navegador',
+  };
+}
+
+export async function carregarConfigEspecialista(): Promise<ConfiguracaoEspecialistaIA> {
+  try {
+    const { data, error } = await (supabase as any)
+      .from('configuracoes')
+      .select('valor')
+      .eq('chave', KEY_CONFIG)
+      .maybeSingle();
+
+    if (!error && data?.valor) {
+      const parsed = JSON.parse(data.valor);
+      const merged = { ...DEFAULT_CONFIG_ESPECIALISTA, ...parsed };
+      try {
+        localStorage.setItem(`pg_${KEY_CONFIG}`, JSON.stringify(merged));
+      } catch {}
+      return merged;
+    }
+  } catch {}
+
+  try {
+    const raw = localStorage.getItem(`pg_${KEY_CONFIG}`);
+    if (raw) return { ...DEFAULT_CONFIG_ESPECIALISTA, ...JSON.parse(raw) };
+  } catch {}
+
+  return DEFAULT_CONFIG_ESPECIALISTA;
+}
+
+export async function salvarConfigEspecialista(
+  cfg: ConfiguracaoEspecialistaIA,
+): Promise<ConfiguracaoEspecialistaIA> {
+  const serialized = JSON.stringify(cfg);
+  try {
+    localStorage.setItem(`pg_${KEY_CONFIG}`, serialized);
+  } catch {}
+
+  const { error } = await (supabase as any).from('configuracoes').upsert(
+    {
+      chave: KEY_CONFIG,
+      valor: serialized,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'chave' },
+  );
+  if (error) throw error;
+  return cfg;
+}
+
+export async function carregarRepositorioDocs(): Promise<DocumentoRepositorio[]> {
+  try {
+    const { data, error } = await (supabase as any)
+      .from('configuracoes')
+      .select('valor')
+      .eq('chave', KEY_REPO)
+      .maybeSingle();
+
+    if (!error && data?.valor) {
+      const parsed = JSON.parse(data.valor);
+      if (Array.isArray(parsed)) {
+        try {
+          localStorage.setItem(`pg_${KEY_REPO}`, JSON.stringify(parsed));
+        } catch {}
+        return parsed;
+      }
+    }
+  } catch {}
+
+  try {
+    const raw = localStorage.getItem(`pg_${KEY_REPO}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+
+  return [];
+}
+
+export async function salvarRepositorioDocs(
+  docs: DocumentoRepositorio[],
+): Promise<DocumentoRepositorio[]> {
+  const trimmed = docs.slice(0, MAX_DOCS).map((d) => ({
+    ...d,
+    conteudo_texto: (d.conteudo_texto || '').slice(0, MAX_CHARS_DOC),
+  }));
+  const serialized = JSON.stringify(trimmed);
+  try {
+    localStorage.setItem(`pg_${KEY_REPO}`, serialized);
+  } catch {}
+
+  const { error } = await (supabase as any).from('configuracoes').upsert(
+    {
+      chave: KEY_REPO,
+      valor: serialized,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'chave' },
+  );
+  if (error) throw error;
+  return trimmed;
+}
+
+export async function buscarEstoqueLocalSupabase(
+  pergunta: string,
+  segmento: SegmentoPeca = 'Todos',
+): Promise<ItemEstoqueEncontrado[]> {
+  const tokens = tokenizeQuery(pergunta).slice(0, 4);
+  try {
+    let q = (supabase as any)
+      .from('produtos')
+      .select('id, codigo, codigo_fabrica, codigo_interno, nome, marca, aplicacao, categoria, tipo_veiculo, ncm, preco_venda, estoque_total, localizacao')
+      .order('estoque_total', { ascending: false })
+      .limit(40);
+
+    if (segmento !== 'Todos') {
+      q = q.ilike('tipo_veiculo', `%${segmento}%`);
+    }
+    if (tokens.length > 0) {
+      const orClauses: string[] = [];
+      for (const tok of tokens.slice(0, 2)) {
+        const esc = tok.replace(/[%,]/g, '');
+        orClauses.push(
+          `nome.ilike.%${esc}%,codigo.ilike.%${esc}%,codigo_fabrica.ilike.%${esc}%,aplicacao.ilike.%${esc}%,marca.ilike.%${esc}%`,
+        );
+      }
+      q = q.or(orClauses.join(','));
+    }
+
+    const { data, error } = await q;
+    if (error || !Array.isArray(data)) return [];
+
+    if (tokens.length <= 1) return data.slice(0, 10);
+
+    const scored = data
+      .map((item: ItemEstoqueEncontrado) => {
+        const corpus = normalize(
+          `${item.nome} ${item.codigo} ${item.codigo_fabrica} ${item.aplicacao} ${item.marca}`,
+        );
+        const hits = tokens.reduce((acc, t) => acc + (corpus.includes(t) ? 1 : 0), 0);
+        return { item, hits };
+      })
+      .sort((a, b) => b.hits - a.hits)
+      .map((r) => r.item);
+
+    return scored.slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+export function construirRespostaLocalFallback(params: {
+  pergunta: string;
+  segmento: SegmentoPeca;
+  estoque: ItemEstoqueEncontrado[];
+  repositorio: TrechoRepositorioEncontrado[];
+  web?: FonteWebResultado[];
+  aviso?: string;
+}): string {
+  const { pergunta, segmento, estoque, repositorio, web = [], aviso } = params;
+  const blocos: string[] = [
+    `### Atendimento Técnico (${segmento})\nConsulta: **${pergunta}**`,
+  ];
+
+  if (estoque.length > 0) {
+    const linhas = estoque.slice(0, 6).map((p) => {
+      const cod = p.codigo_fabrica || p.codigo || '—';
+      const preco = Number(p.preco_venda || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      return `- **${p.nome}** | Ref: \`${cod}\` | Marca: ${p.marca || '—'} | Estoque: **${p.estoque_total ?? 0} un** | ${preco}`;
+    });
+    blocos.push(`**1. Disponibilidade no Estoque PULO DO GATO:**\n${linhas.join('\n')}`);
+  } else {
+    blocos.push('**1. Disponibilidade no Estoque PULO DO GATO:** Nenhuma peça correspondente localizada com esses termos.');
+  }
+
+  if (repositorio.length > 0) {
+    const linhasRepo = repositorio.map((r) => `- **${r.titulo}** (${r.fabricante || r.segmento}): ${r.trecho}`);
+    blocos.push(`**2. Repositório de Catálogos & PDFs:**\n${linhasRepo.join('\n')}`);
+  }
+
+  if (web.length > 0) {
+    const linhasWeb = web.slice(0, 4).map((w) => `- **${w.titulo}**: ${w.resumo} (${w.url})`);
+    blocos.push(`**3. Pesquisa na Internet:**\n${linhasWeb.join('\n')}`);
+  }
+
+  const checklistPorSegmento: Record<SegmentoPeca, string> = {
+    Todos: 'Confirmar montadora, modelo, ano, motorização, código gravado na peça antiga ou chassi.',
+    Carro: 'Confirmar ano de corte, motorização (8V/16V), câmbio (manual/automático), com/sem ar-condicionado e ABS.',
+    Moto: 'Confirmar cilindrada, ano, carburada vs injetada, passo da corrente (428/520) e norma de óleo (JASO MA2 p/ 4T).',
+    Pesado: 'Confirmar motor (Cummins/MWM/MB/Scania/Volvo), norma Euro 3/5/6 (Arla), tração (4x2/6x2/6x4) e nº de chassi.',
+    Agrícola: 'Confirmar modelo exato e **nº de série da máquina/trator**, se o filtro de ar tem secundário, óleo UTTO vs TO-4 e medidas físicas.',
+  };
+
+  blocos.push(`**4. Conferência Obrigatória no Balcão:**\n- ${checklistPorSegmento[segmento]}`);
+
+  if (aviso) {
+    blocos.push(`> **Dica:** ${aviso}`);
+  }
+
+  return blocos.join('\n\n');
+}
+
+export async function testarPontePython(pythonServerUrl: string): Promise<{
+  online: boolean;
+  pypdf?: boolean;
+  nvidiaConfigured?: boolean;
+}> {
+  const baseUrl = (pythonServerUrl || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) return { online: false };
+  try {
+    const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) return { online: false };
+    const data = await res.json();
+    return {
+      online: Boolean(data?.ok),
+      pypdf: Boolean(data?.pypdf_available),
+      nvidiaConfigured: Boolean(data?.nvidia_configured),
+    };
+  } catch {
+    return { online: false };
+  }
+}
+
+export async function consultarEspecialistaIA(params: {
+  pergunta: string;
+  segmento: SegmentoPeca;
+  historico: Array<{ role: 'user' | 'assistant'; content: string }>;
+  config: ConfiguracaoEspecialistaIA;
+  docsRepositorio: DocumentoRepositorio[];
+}): Promise<MensagemEspecialista> {
+  const { pergunta, segmento, historico, config, docsRepositorio } = params;
+
+  const [estoque, repositorio] = await Promise.all([
+    config.usar_estoque ? buscarEstoqueLocalSupabase(pergunta, segmento) : Promise.resolve([]),
+    Promise.resolve(
+      config.usar_repositorio ? buscarNoRepositorio(docsRepositorio, pergunta, segmento, 4) : [],
+    ),
+  ]);
+
+  const payloadBase = {
+    pergunta,
+    segmento,
+    historico: historico.slice(-6),
+    repositorio_trechos: repositorio,
+    fontes_estoque: estoque,
+    buscar_web: config.usar_busca_web,
+    consultar_estoque: false,
+    config,
+  };
+
+  // 1. Tenta ponte Python local (mais rápida, inclui DuckDuckGo, pypdf, NVIDIA Free e Gemini)
+  const pyUrl = (config.python_server_url || '').trim().replace(/\/+$/, '');
+  if (pyUrl) {
+    try {
+      const resp = await fetch(`${pyUrl}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payloadBase,
+          consultar_estoque: false,
+        }),
+        signal: AbortSignal.timeout(35000),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.ok) {
+          const avisoFinal = data.aviso;
+          const textoFinal =
+            data.provedor === 'local'
+              ? construirRespostaLocalFallback({
+                  pergunta,
+                  segmento,
+                  estoque,
+                  repositorio,
+                  web: data.fontes_web || [],
+                  aviso: avisoFinal,
+                })
+              : data.resposta;
+
+          return {
+            id: crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`,
+            role: 'assistant',
+            content: textoFinal,
+            segmento,
+            modelo: data.modelo,
+            provedor: data.provedor,
+            aviso: avisoFinal,
+            fontes_estoque: estoque,
+            fontes_repositorio: repositorio,
+            fontes_web: data.fontes_web || [],
+            created_at: new Date().toISOString(),
+          };
+        }
+      }
+    } catch {
+      // Ponte local desligada — tenta Edge Function do Supabase
+    }
+  }
+
+  // 2. Tenta Edge Function do Supabase (funciona em produção sem ponte local)
+  try {
+    const { data, error } = await supabase.functions.invoke('especialista-autopecas', {
+      body: payloadBase,
+    });
+    if (!error && data?.ok) {
+      const web: FonteWebResultado[] = data.fontes_web || [];
+      const textoFinal =
+        data.resposta && data.provedor !== 'local'
+          ? data.resposta
+          : construirRespostaLocalFallback({
+              pergunta,
+              segmento,
+              estoque,
+              repositorio,
+              web,
+              aviso: data.aviso,
+            });
+      return {
+        id: crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`,
+        role: 'assistant',
+        content: textoFinal,
+        segmento,
+        modelo: data.modelo || 'edge-nvidia',
+        provedor: data.provedor || 'nvidia',
+        aviso: data.aviso,
+        fontes_estoque: estoque,
+        fontes_repositorio: repositorio,
+        fontes_web: web,
+        created_at: new Date().toISOString(),
+      };
+    }
+  } catch {
+    // Segue para resposta estruturada local
+  }
+
+  // 3. Fallback local estruturado (nunca deixa o vendedor na mão)
+  const aviso = config.nvidia_api_key
+    ? 'Ponte Python local offline e Edge Function ainda não implantada no Supabase. Rode `python agente_autopecas.py --serve` para usar a NVIDIA NIM Free agora.'
+    : 'Configure sua chave gratuita NVIDIA NIM na aba "Configurar IA" e rode `python agente_autopecas.py --serve` para ativar respostas completas com IA + busca na internet.';
+
+  return {
+    id: crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`,
+    role: 'assistant',
+    content: construirRespostaLocalFallback({
+      pergunta,
+      segmento,
+      estoque,
+      repositorio,
+      aviso,
+    }),
+    segmento,
+    modelo: 'consulta-local',
+    provedor: 'local',
+    aviso,
+    fontes_estoque: estoque,
+    fontes_repositorio: repositorio,
+    fontes_web: [],
+    created_at: new Date().toISOString(),
+  };
+}
