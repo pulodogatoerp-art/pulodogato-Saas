@@ -131,6 +131,74 @@ async function getSupabaseBridgeConfig() {
   };
 }
 
+let a1PfxCache: { arquivo: string; pfxBase64: string } | null = null;
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+async function getCredenciaisA1Cache(): Promise<{ pfxBase64?: string; pfxPassword?: string }> {
+  try {
+    const { data: rows } = await (supabase as any)
+      .from('configuracoes')
+      .select('chave, valor')
+      .in('chave', ['nfe_certificado_arquivo', 'nfe_certificado_senha']);
+
+    const cfgMap: Record<string, string> = {};
+    (rows ?? []).forEach((r: any) => {
+      cfgMap[r.chave] = r.valor;
+    });
+
+    const arquivo = (cfgMap.nfe_certificado_arquivo || '').trim();
+    const pfxPassword = (cfgMap.nfe_certificado_senha || '').trim() || undefined;
+
+    if (a1PfxCache && a1PfxCache.pfxBase64 && (!arquivo || a1PfxCache.arquivo === arquivo)) {
+      return { pfxBase64: a1PfxCache.pfxBase64, pfxPassword };
+    }
+
+    const candidatos: string[] = [];
+    if (arquivo) candidatos.push(arquivo);
+
+    try {
+      const { data: lista } = await supabase.storage.from('certificados-a1').list('empresa', { limit: 15 });
+      for (const item of lista ?? []) {
+        if (item?.name && /\.(pfx|p12)$/i.test(item.name) && !candidatos.includes(item.name)) {
+          candidatos.push(item.name);
+        }
+      }
+    } catch {
+      // ignora erro de listagem e tenta caminho direto
+    }
+
+    for (const nome of candidatos) {
+      try {
+        const { data: fileBlob, error: dlErr } = await supabase.storage
+          .from('certificados-a1')
+          .download(`empresa/${nome}`);
+        if (!dlErr && fileBlob) {
+          const pfxBase64 = await blobToBase64(fileBlob);
+          if (pfxBase64) {
+            a1PfxCache = { arquivo: nome, pfxBase64 };
+            return { pfxBase64, pfxPassword };
+          }
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    return { pfxPassword };
+  } catch {
+    return {};
+  }
+}
+
 // Formata chave em 11 grupos de 4 dígitos
 export function formatarChave44(chave: string): string {
   const limpo = chave.replace(/\D/g, '').slice(0, 44);
@@ -235,7 +303,10 @@ export async function baixarXmlSefazPorChave(params: {
   let erroPonteLocal = '';
   try {
     if (await verificarPonteSefazLocal()) {
-      const bridgeConfig = await getSupabaseBridgeConfig();
+      const [bridgeConfig, credsA1] = await Promise.all([
+        getSupabaseBridgeConfig(),
+        getCredenciaisA1Cache(),
+      ]);
       const resBridge = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/baixar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -245,6 +316,8 @@ export async function baixarXmlSefazPorChave(params: {
           ufEmitente: params.ufEmitente,
           ambiente: 'producao',
           manifestarCiencia: params.manifestarCiencia ?? true,
+          pfxBase64: credsA1.pfxBase64,
+          pfxPassword: credsA1.pfxPassword,
           config: bridgeConfig,
         }),
       });
@@ -254,6 +327,8 @@ export async function baixarXmlSefazPorChave(params: {
       }
       if (bodyBridge?.erro) {
         erroPonteLocal = bodyBridge.erro;
+      } else if (bodyBridge?.eventoCStat || bodyBridge?.eventoMotivo) {
+        erroPonteLocal = `Ciência 210210 (${bodyBridge.eventoCStat || '—'}): ${bodyBridge.eventoMotivo || ''}`;
       }
     }
   } catch (errBridge: any) {
@@ -462,6 +537,7 @@ export async function consultarNotasEmitidasContraCnpj(params: {
   const { data: locais } = await (supabase as any)
     .from('nfe_importadas')
     .select('*')
+    .eq('tipo', 'entrada')
     .order('data_emissao', { ascending: false })
     .limit(100);
 
@@ -508,7 +584,10 @@ export async function consultarNotasEmitidasContraCnpj(params: {
   let avisoBridge = '';
   if (ponteLocalDisponivel && cnpjLimpo.length === 14) {
     try {
-      const bridgeConfig = await getSupabaseBridgeConfig();
+      const [bridgeConfig, credsA1] = await Promise.all([
+        getSupabaseBridgeConfig(),
+        getCredenciaisA1Cache(),
+      ]);
       const res = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/listar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -517,7 +596,9 @@ export async function consultarNotasEmitidasContraCnpj(params: {
           ufEmitente: params.ufEmitente,
           ambiente: 'producao',
           ultNSU: nsuParaConsultar,
-          maxPaginas: 3,
+          maxPaginas: 10,
+          pfxBase64: credsA1.pfxBase64,
+          pfxPassword: credsA1.pfxPassword,
           config: bridgeConfig,
         }),
       });
@@ -745,7 +826,10 @@ export async function baixarXmlSefazEmLote(params: {
   if (chavesParaConsultar.length > 0) {
     const ponteOk = await verificarPonteSefazLocal();
     if (ponteOk) {
-      const bridgeConfig = await getSupabaseBridgeConfig();
+      const [bridgeConfig, credsA1] = await Promise.all([
+        getSupabaseBridgeConfig(),
+        getCredenciaisA1Cache(),
+      ]);
       const BLOCO = 10;
       for (let i = 0; i < chavesParaConsultar.length; i += BLOCO) {
         const chunk = chavesParaConsultar.slice(i, i + BLOCO);
@@ -760,12 +844,19 @@ export async function baixarXmlSefazEmLote(params: {
               ufEmitente: params.ufEmitente,
               ambiente: 'producao',
               manifestarCiencia: params.manifestarCiencia ?? true,
+              pfxBase64: credsA1.pfxBase64,
+              pfxPassword: credsA1.pfxPassword,
               config: bridgeConfig,
             }),
           });
           const body = await res.json().catch(() => null);
           if (res.ok && Array.isArray(body?.resultados)) {
             for (const item of body.resultados) {
+              const erroDetalhado =
+                item.erro ||
+                (item.eventoCStat || item.eventoMotivo
+                  ? `Ciência 210210 (${item.eventoCStat || '—'}): ${item.eventoMotivo || ''}`
+                  : undefined);
               resultadosMap.set(item.chaveAcesso, {
                 chaveAcesso: item.chaveAcesso,
                 ok: Boolean(item.ok && item.xmlText),
@@ -773,7 +864,7 @@ export async function baixarXmlSefazEmLote(params: {
                 origem: 'sefaz_dfe',
                 cStat: item.cStat,
                 manifestada: Boolean(item.manifestada),
-                erro: item.erro,
+                erro: erroDetalhado,
               });
               concluidas++;
               params.onProgress?.(concluidas, total, item.chaveAcesso);

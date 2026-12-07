@@ -660,7 +660,7 @@ def _criar_handler():
                     self._send_json(500, {"ok": False, "erro": str(exc)})
                 return
 
-            if route in ("/sefaz-dfe/listar", "/sefaz-dfe/baixar", "/sefaz-dfe/baixar-lote"):
+            if route in ("/sefaz-dfe/listar", "/sefaz-dfe/baixar", "/sefaz-dfe/baixar-lote", "/sefaz-dfe/salvar-certificado"):
                 if not sefaz_dfe_bridge:
                     self._send_json(501, {"ok": False, "erro": "Módulo sefaz_dfe_bridge indisponível no servidor local."})
                     return
@@ -672,6 +672,12 @@ def _criar_handler():
                     elif route == "/sefaz-dfe/baixar":
                         res = sefaz_dfe_bridge.baixar_xml_dfe(payload)
                         self._send_json(200 if res.get("ok") else 422, res)
+                    elif route == "/sefaz-dfe/salvar-certificado":
+                        res = sefaz_dfe_bridge.salvar_certificado_local(
+                            str(payload.get("pfxBase64") or ""),
+                            str(payload.get("arquivo") or "certificado-a1.pfx"),
+                        )
+                        self._send_json(200, res)
                     else:
                         res = sefaz_dfe_bridge.baixar_lote_dfe(payload)
                         self._send_json(200, res)

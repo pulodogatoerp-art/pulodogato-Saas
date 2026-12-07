@@ -30,4 +30,6 @@ dist-ssr
 *.key
 *.pem
 supabase/certificates/
+agente-autopecas/.local-certs/
+agente-autopecas/__pycache__/
 

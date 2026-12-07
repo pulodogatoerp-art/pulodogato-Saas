@@ -41,7 +41,13 @@ function extractAllTags(xml: string, tag: string): string[] {
   return out;
 }
 
-async function postSoapHttp11(urlStr: string, soapBody: string, certPem: string, keyPem: string): Promise<string> {
+async function postSoapHttp11(
+  urlStr: string,
+  soapBody: string,
+  certPem: string,
+  keyPem: string,
+  soapAction = ''
+): Promise<string> {
   const client = (Deno as any).createHttpClient({
     certChain: certPem,
     privateKey: keyPem,
@@ -51,11 +57,18 @@ async function postSoapHttp11(urlStr: string, soapBody: string, certPem: string,
     http1: true,
   });
   try {
+    const contentType = soapAction
+      ? `application/soap+xml; charset=utf-8; action="${soapAction}"`
+      : 'application/soap+xml; charset=utf-8';
+    const headers: Record<string, string> = {
+      'Content-Type': contentType,
+    };
+    if (soapAction) {
+      headers['SOAPAction'] = `"${soapAction}"`;
+    }
     const res = await fetch(urlStr, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/soap+xml; charset=utf-8',
-      },
+      headers,
       body: soapBody,
       client,
     } as any);
@@ -262,14 +275,12 @@ function signManifestacaoXml(params: {
   return `<?xml version="1.0" encoding="utf-8"?>
 <soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">
   <soap12:Body>
-    <nfeRecepcaoEventoNF xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">
-      <nfeDadosMsg>
-        <envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">
-          <idLote>${idLote}</idLote>
-          ${evento}
-        </envEvento>
-      </nfeDadosMsg>
-    </nfeRecepcaoEventoNF>
+    <nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">
+      <envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">
+        <idLote>${idLote}</idLote>
+        ${evento}
+      </envEvento>
+    </nfeDadosMsg>
   </soap12:Body>
 </soap12:Envelope>`;
 }
@@ -351,9 +362,12 @@ Deno.serve(async (req) => {
         ? 'https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx'
         : 'https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx';
 
+    const DIST_SOAP_ACTION = 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse';
+    const EVENTO_SOAP_ACTION = 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF';
+
     if (action === 'listar') {
       const soap = buildDistDFeSoap({ tpAmb, cUFAutor, cnpj: effectiveCnpj, ultNSU: String(ultNSU || '0') });
-      const xmlResp = await postSoapHttp11(distEndpoint, soap, certPem, keyPem);
+      const xmlResp = await postSoapHttp11(distEndpoint, soap, certPem, keyPem, DIST_SOAP_ACTION);
       const docs = extractAllTags(xmlResp, 'docZip');
       const notas: any[] = [];
       for (const b64 of docs) {
@@ -382,7 +396,7 @@ Deno.serve(async (req) => {
     }
 
     const soap1 = buildDistDFeSoap({ tpAmb, cUFAutor, cnpj: effectiveCnpj, chaveAcesso: chaveLimpa });
-    const xmlResp1 = await postSoapHttp11(distEndpoint, soap1, certPem, keyPem);
+    const xmlResp1 = await postSoapHttp11(distEndpoint, soap1, certPem, keyPem, DIST_SOAP_ACTION);
     let cStat = extractTag(xmlResp1, 'cStat');
     let xMotivo = extractTag(xmlResp1, 'xMotivo');
     let docs = extractAllTags(xmlResp1, 'docZip');
@@ -409,11 +423,11 @@ Deno.serve(async (req) => {
       certDerB64,
     });
 
-    await postSoapHttp11(eventoEndpoint, eventoSoap, certPem, keyPem).catch(() => null);
+    await postSoapHttp11(eventoEndpoint, eventoSoap, certPem, keyPem, EVENTO_SOAP_ACTION).catch(() => null);
 
     // Reconsulta a SEFAZ após ciência da operação
     const soap2 = buildDistDFeSoap({ tpAmb, cUFAutor, cnpj: effectiveCnpj, chaveAcesso: chaveLimpa });
-    const xmlResp2 = await postSoapHttp11(distEndpoint, soap2, certPem, keyPem);
+    const xmlResp2 = await postSoapHttp11(distEndpoint, soap2, certPem, keyPem, DIST_SOAP_ACTION);
     cStat = extractTag(xmlResp2, 'cStat') || cStat;
     xMotivo = extractTag(xmlResp2, 'xMotivo') || xMotivo;
     docs = extractAllTags(xmlResp2, 'docZip');

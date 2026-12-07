@@ -200,6 +200,34 @@ class TestSefazDfeBridge(unittest.TestCase):
         self.assertIn("<tpEvento>210210</tpEvento>", soap)
         self.assertIn("<descEvento>Ciencia da Operacao</descEvento>", soap)
 
+    def test_post_soap_http11_envia_soap_action_e_buscar_pfx_local_dir(self):
+        mock_conn = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = b"<retEvento><cStat>135</cStat></retEvento>"
+        mock_conn.getresponse.return_value = mock_resp
+
+        with patch("http.client.HTTPSConnection", return_value=mock_conn):
+            out = dfe.post_soap_http11(
+                dfe.EVENTO_ENDPOINTS["1"],
+                "<soap12:Envelope/>",
+                MagicMock(),
+                soap_action=dfe.SOAP_ACTIONS["evento"],
+            )
+
+        self.assertIn("<cStat>135</cStat>", out)
+        _, _, kwargs = mock_conn.request.mock_calls[0]
+        headers = kwargs["headers"]
+        self.assertIn(f'action="{dfe.SOAP_ACTIONS["evento"]}"', headers["Content-Type"])
+        self.assertEqual(headers["SOAPAction"], f'"{dfe.SOAP_ACTIONS["evento"]}"')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            certs_dir = Path(tmp) / ".local-certs"
+            certs_dir.mkdir()
+            (certs_dir / "teste-a1.pfx").write_bytes(b"PFX_BYTES_OK")
+            with patch.object(dfe, "LOCAL_CERTS_DIR", certs_dir):
+                self.assertEqual(dfe._buscar_pfx_local_dir(), b"PFX_BYTES_OK")
+
 
 if __name__ == "__main__":
     unittest.main()

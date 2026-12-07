@@ -32,31 +32,12 @@ import {
   ResultadoConsultaDFe,
 } from '@/services/sefazDownloadService';
 
-interface NFeData {
-  chaveAcesso: string;
-  numero: string;
-  serie: string;
-  emitenteCnpj: string;
-  emitenteNome: string;
-  destinatarioCnpj: string;
-  dataEmissao: string;
-  valorTotal: number;
-  tipo: 'entrada' | 'saida';
-  itens: NFeItem[];
-}
-
-interface NFeItem {
-  cProd: string;
-  xProd: string;
-  ncm: string;
-  qCom: number;
-  vUnCom: number;
-  cEan?: string;
-  pICMS: number;
-  pIPI: number;
-  pPIS: number;
-  pCOFINS: number;
-}
+import {
+  lerArquivoXmlComEncoding,
+  NFeData,
+  NFeItem,
+  parseNFeXML,
+} from '@/lib/nfe-xml-parser';
 
 interface ItemAcao {
   acao: 'criar' | 'atualizar' | 'ignorar';
@@ -70,64 +51,6 @@ interface ItemAcao {
 
 type ImportStatus = 'idle' | 'parsing' | 'preview' | 'importing' | 'done' | 'error' | 'duplicate';
 type MetodoEntrada = 'chave' | 'dfe_cnpj' | 'upload';
-
-function parseNFeXML(xmlText: string): NFeData {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xmlText, 'application/xml');
-
-  const get = (tag: string, ctx: Element | Document = doc) =>
-    ctx.getElementsByTagNameNS('*', tag)[0]?.textContent?.trim() ?? '';
-
-  const infNFe = doc.getElementsByTagNameNS('*', 'infNFe')[0];
-  if (!infNFe) throw new Error('XML inválido: tag infNFe não encontrada');
-
-  const chaveAcesso = infNFe.getAttribute('Id')?.replace('NFe', '') ?? '';
-  const numero = get('nNF');
-  const serie = get('serie');
-
-  const emit = doc.getElementsByTagNameNS('*', 'emit')[0];
-  const dest = doc.getElementsByTagNameNS('*', 'dest')[0];
-  const ide = doc.getElementsByTagNameNS('*', 'ide')[0];
-
-  const emitenteCnpj = get('CNPJ', emit) || get('CPF', emit);
-  const emitenteNome = get('xNome', emit) || get('xFant', emit);
-  const destinatarioCnpj = get('CNPJ', dest) || get('CPF', dest);
-  const dataEmissao = (get('dhEmi', ide) || get('dEmi', ide)).split('T')[0];
-  const valorTotal = parseFloat(get('vNF') || '0');
-
-  // Na tela de Importação de NF-e de fornecedor, toda nota importada é Entrada de Mercadoria no estoque
-  // (no XML do fornecedor tpNF vem como '1' porque para o fornecedor foi saída, mas para nós é entrada)
-  const tipo: 'entrada' | 'saida' = 'entrada';
-
-  const detElements = doc.getElementsByTagNameNS('*', 'det');
-  const itens: NFeItem[] = Array.from(detElements).map(det => {
-    const prod = det.getElementsByTagNameNS('*', 'prod')[0];
-    const imposto = det.getElementsByTagNameNS('*', 'imposto')[0];
-
-    const getTax = (parentTag: string, pTag: string): number => {
-      if (!imposto) return 0;
-      const parent = imposto.getElementsByTagNameNS('*', parentTag)[0];
-      if (!parent) return 0;
-      const el = parent.getElementsByTagNameNS('*', pTag)[0];
-      return parseFloat(el?.textContent?.trim() || '0');
-    };
-
-    return {
-      cProd: get('cProd', prod),
-      xProd: get('xProd', prod),
-      ncm: get('NCM', prod),
-      qCom: parseFloat(get('qCom', prod) || '0'),
-      vUnCom: parseFloat(get('vUnCom', prod) || '0'),
-      cEan: get('cEAN', prod) || undefined,
-      pICMS: getTax('ICMS', 'pICMS'),
-      pIPI: getTax('IPI', 'pIPI'),
-      pPIS: getTax('PIS', 'pPIS'),
-      pCOFINS: getTax('COFINS', 'pCOFINS'),
-    };
-  });
-
-  return { chaveAcesso, numero, serie, emitenteCnpj, emitenteNome, destinatarioCnpj, dataEmissao, valorTotal, tipo, itens };
-}
 
 export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: 'entrada' | 'historico' }) {
   const queryClient = useQueryClient();
@@ -187,13 +110,14 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const MAX_FILE_SIZE_MB = 5;
   const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 
-  // Consulta histórico de notas fiscais importadas
+  // Consulta histórico de notas fiscais de entrada importadas
   const { data: historicoNotas = [], isLoading: loadingHistorico, refetch: refetchHistorico } = useQuery({
     queryKey: ['nfe_importadas'],
     queryFn: async () => {
       const { data, error } = await (supabase as any)
         .from('nfe_importadas')
         .select('*')
+        .eq('tipo', 'entrada')
         .order('data_emissao', { ascending: false });
       if (error) throw error;
       return (data ?? []) as any[];
@@ -347,46 +271,113 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     }
   };
 
-  const handleFile = async (file: File) => {
-    if (!file.name.endsWith('.xml')) {
-      toast({ title: 'Arquivo inválido', description: 'Selecione um arquivo .xml de NF-e', variant: 'destructive' });
-      return;
+  const validarELerXmlArquivo = async (file: File): Promise<string> => {
+    if (!file.name.toLowerCase().endsWith('.xml')) {
+      throw new Error(`"${file.name}" não é um arquivo .xml válido.`);
     }
     if (file.size > MAX_FILE_SIZE_BYTES) {
-      toast({ title: 'Arquivo muito grande', description: `O arquivo deve ter no máximo ${MAX_FILE_SIZE_MB}MB.`, variant: 'destructive' });
-      return;
+      throw new Error(`"${file.name}" excede o limite de ${MAX_FILE_SIZE_MB}MB.`);
     }
+    const text = await lerArquivoXmlComEncoding(file);
+    const detCount = (text.match(/<det[\s>]/g) || []).length;
+    if (detCount > 1000) {
+      throw new Error(`"${file.name}" contém muitos itens (máximo: 1000).`);
+    }
+    if (/<!DOCTYPE/i.test(text)) {
+      throw new Error(`"${file.name}" contém declaração DOCTYPE não permitida.`);
+    }
+    return text;
+  };
+
+  const handleFile = async (file: File) => {
     setStatus('parsing');
     try {
-      const text = await file.text();
-      const detCount = (text.match(/<det[\s>]/g) || []).length;
-      if (detCount > 1000) {
-        throw new Error('Arquivo contém muitos itens (máximo: 1000). Verifique se é uma NF-e válida.');
-      }
-      if (/<!DOCTYPE/i.test(text)) {
-        throw new Error('Arquivo XML contém declaração DOCTYPE não permitida.');
-      }
-
-      setXmlText(text);
-      const data = parseNFeXML(text);
-      setNfeData(data);
-      const dups = extrairDuplicatasXmlNFe(text);
-      setDuplicatasXml(dups);
-      if (dups.length > 0) {
-        setQtdBoletosNfe(dups.length);
-        setPrimeiroVencimentoNfe(dups[0].vencimento);
-      } else {
-        setQtdBoletosNfe(1);
-        setPrimeiroVencimentoNfe(addDaysIsoDate(todayIsoDate(), 30));
-      }
-      setStatus('preview');
+      const text = await validarELerXmlArquivo(file);
+      const data = carregarXmlParaPreview(text);
+      toast({
+        title: `NF-e Nº ${data.numero} carregada`,
+        description: `${data.itens.length} item(ns) lido(s) de "${file.name}".`,
+      });
     } catch (err: any) {
       toast({ title: 'Erro ao processar XML', description: err.message, variant: 'destructive' });
       setStatus('error');
     }
   };
 
-  // Busca produto existente no catálogo com segurança (por código, código de fábrica ou nome)
+  const handleFiles = async (filesInput: FileList | File[]) => {
+    const arquivos = Array.from(filesInput).filter(f => f.name.toLowerCase().endsWith('.xml'));
+    if (arquivos.length === 0) {
+      toast({ title: 'Arquivo inválido', description: 'Selecione um ou mais arquivos .xml de NF-e.', variant: 'destructive' });
+      return;
+    }
+    if (arquivos.length === 1) {
+      await handleFile(arquivos[0]);
+      return;
+    }
+
+    setResumoLote(null);
+    setProcessandoLote({ acao: 'importar', atual: 0, total: arquivos.length });
+    const erros: Array<{ chave: string; numero?: string; motivo: string }> = [];
+    let sucesso = 0;
+    let jaImportadas = 0;
+
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      const markupConfig = Number(config?.markup_padrao || 50) || 50;
+
+      for (let i = 0; i < arquivos.length; i++) {
+        const arq = arquivos[i];
+        setProcessandoLote({ acao: 'importar', atual: i + 1, total: arquivos.length, chaveAtual: arq.name });
+        try {
+          const xml = await validarELerXmlArquivo(arq);
+          const res = await processarEntradaXmlNoEstoque({
+            xmlRaw: xml,
+            lancarBoletos: lancarBoletosLote,
+            markupConfig,
+            userId: user?.id,
+            forcarReprocessamento: false,
+          });
+          if (res.status === 'duplicate') {
+            jaImportadas++;
+          } else {
+            sucesso++;
+          }
+        } catch (errArq: any) {
+          erros.push({
+            chave: arq.name,
+            numero: arq.name,
+            motivo: errArq?.message || 'Erro ao importar XML',
+          });
+        }
+      }
+
+      queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
+      queryClient.invalidateQueries({ queryKey: ['produtos'] });
+      queryClient.invalidateQueries({ queryKey: ['produtos-search'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-produtos'] });
+      queryClient.invalidateQueries({ queryKey: ['lotes'] });
+      queryClient.invalidateQueries({ queryKey: ['financeiro-contas-pagar'] });
+
+      setResumoLote({
+        acao: 'Upload & Entrada de XMLs em Lote',
+        total: arquivos.length,
+        sucesso,
+        jaImportadas,
+        erros,
+      });
+
+      toast({
+        title: 'Upload em lote concluído',
+        description: `${sucesso} importada(s)${jaImportadas > 0 ? `, ${jaImportadas} já importada(s)` : ''}${erros.length > 0 ? `, ${erros.length} com falha` : ''}.`,
+        variant: erros.length > 0 && sucesso === 0 ? 'destructive' : 'default',
+      });
+    } finally {
+      setProcessandoLote(null);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  // Busca produto existente no catálogo com segurança (por código exato, case-insensitive, fábrica ou nome)
   const buscarProdutoExistente = async (cod?: string, nome?: string) => {
     const codLimpo = (cod || '').trim();
     if (codLimpo) {
@@ -396,6 +387,13 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
         .eq('codigo', codLimpo)
         .limit(1);
       if (byCod && byCod.length > 0) return byCod[0];
+
+      const { data: byCodCi } = await (supabase as any)
+        .from('produtos')
+        .select('id, codigo, codigo_fabrica, nome, aplicacao, estoque_total')
+        .ilike('codigo', codLimpo.replace(/[%_]/g, '\\$&'))
+        .limit(1);
+      if (byCodCi && byCodCi.length > 0) return byCodCi[0];
 
       const { data: byFab } = await (supabase as any)
         .from('produtos')
@@ -407,10 +405,11 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
     const nomeLimpo = (nome || '').trim();
     if (nomeLimpo) {
+      const escapedNome = nomeLimpo.replace(/[%_]/g, '\\$&');
       const { data: byNome } = await (supabase as any)
         .from('produtos')
         .select('id, codigo, codigo_fabrica, nome, aplicacao, estoque_total')
-        .ilike('nome', nomeLimpo)
+        .ilike('nome', escapedNome)
         .limit(1);
       if (byNome && byNome.length > 0) return byNome[0];
     }
@@ -566,6 +565,9 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
           ncm: data.ncm || item.ncm || '',
           qCom: qtdEntrada,
           vUnCom: custoUnit,
+          vProd: Math.round(qtdEntrada * custoUnit * 100) / 100,
+          custoRealUnitario: custoUnit,
+          custoRealTotal: Math.round(qtdEntrada * custoUnit * 100) / 100,
           pICMS: Number(data.icms_percentual ?? item.pICMS ?? 0),
           pIPI: Number(data.ipi_percentual ?? item.pIPI ?? 0),
           pPIS: Number(data.pis_percentual ?? item.pPIS ?? 0),
@@ -576,7 +578,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
         } else {
           novosItens.push(itemAtualizado);
         }
-        const novoTotal = novosItens.reduce((acc, it) => acc + (Number(it.qCom || 0) * Number(it.vUnCom || 0)), 0);
+        const novoTotal = novosItens.reduce((acc, it) => acc + (Number(it.custoRealTotal || (it.qCom * it.vUnCom))), 0);
         const novoEmitente =
           prev.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') && fornNome && fornNome !== '—'
             ? fornNome
@@ -630,8 +632,9 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    const file = e.dataTransfer.files[0];
-    if (file) handleFile(file);
+    if (e.dataTransfer.files?.length) {
+      handleFiles(e.dataTransfer.files);
+    }
   };
 
   // Helper reutilizável para dar entrada no estoque (unitário e em lote)
@@ -646,7 +649,13 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     markupConfig: number;
     userId?: string;
     forcarReprocessamento?: boolean;
-  }): Promise<{ status: 'imported' | 'duplicate'; processados: number; data: NFeData }> => {
+  }): Promise<{
+    status: 'imported' | 'duplicate';
+    processados: number;
+    totalItensXml: number;
+    falhasItens: Array<{ item: string; erro: string }>;
+    data: NFeData;
+  }> => {
     const data = opcoes.dadosParsed || parseNFeXML(opcoes.xmlRaw);
 
     const { data: existingList } = await (supabase as any)
@@ -665,11 +674,18 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
       const jaCadastrouNoPreview = (opcoes.acoesCustom || []).some(a => a?.jaCadastradoNesteLote);
       if (lotesExistentes && lotesExistentes.length > 0 && !jaCadastrouNoPreview) {
-        return { status: 'duplicate', processados: 0, data };
+        return {
+          status: 'duplicate',
+          processados: 0,
+          totalItensXml: data.itens.length,
+          falhasItens: [],
+          data,
+        };
       }
     }
 
     let processados = 0;
+    const falhasItens: Array<{ item: string; erro: string }> = [];
 
     for (let idx = 0; idx < data.itens.length; idx++) {
       const item = data.itens[idx];
@@ -682,84 +698,141 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
         continue;
       }
 
-      let produtoId: string;
-      const codItem = (item.cProd || `PRD-${Date.now().toString().slice(-6)}-${idx + 1}`).trim();
+      try {
+        let produtoId: string;
+        const codItem = (item.cProd || `PRD-${Date.now().toString().slice(-6)}-${idx + 1}`).trim();
+        const custoUnitarioReal =
+          Number(item.custoRealUnitario) > 0 ? Number(item.custoRealUnitario) : Number(item.vUnCom || 0);
 
-      let prodExistente: any = null;
-      if (acao?.produtoId) {
-        const { data: byId } = await (supabase as any)
-          .from('produtos')
-          .select('id, estoque_total')
-          .eq('id', acao.produtoId)
-          .limit(1);
-        prodExistente = byId?.[0] || null;
-      }
-      if (!prodExistente) {
-        prodExistente = await buscarProdutoExistente(codItem, item.xProd);
-      }
+        let prodExistente: any = null;
+        if (acao?.produtoId) {
+          const { data: byId } = await (supabase as any)
+            .from('produtos')
+            .select('id, estoque_total')
+            .eq('id', acao.produtoId)
+            .limit(1);
+          prodExistente = byId?.[0] || null;
+        }
+        if (!prodExistente) {
+          prodExistente = await buscarProdutoExistente(codItem, item.xProd);
+        }
 
-      if (prodExistente) {
-        produtoId = prodExistente.id;
-        const estoquePrevio = Number(prodExistente.estoque_total || 0);
-        const novoEstoque = estoquePrevio + qtdItem;
-        const { error: updErr } = await (supabase as any)
-          .from('produtos')
-          .update({
+        const somarAoExistente = async (prod: any) => {
+          const estoquePrevio = Number(prod.estoque_total || 0);
+          const novoEstoque = estoquePrevio + qtdItem;
+          const updateFields: Record<string, any> = {
             estoque_total: novoEstoque,
             icms_percentual: item.pICMS || 0,
             ipi_percentual: item.pIPI || 0,
             pis_percentual: item.pPIS || 0,
             cofins_percentual: item.pCOFINS || 0,
             updated_at: new Date().toISOString(),
-          })
-          .eq('id', produtoId);
-        if (updErr) throw updErr;
-      } else {
-        const custoBase = Number(item.vUnCom || 0);
-        const totalImpostos = (item.pICMS || 0) + (item.pIPI || 0) + (item.pPIS || 0) + (item.pCOFINS || 0);
-        const precoVendaSugerido = custoBase > 0
-          ? Math.round(custoBase * (1 + totalImpostos / 100) * (1 + opcoes.markupConfig / 100) * 100) / 100
-          : 0;
+          };
+          if (item.cEan) {
+            updateFields.codigo_interno = item.cEan;
+          }
+          const { error: updErr } = await (supabase as any)
+            .from('produtos')
+            .update(updateFields)
+            .eq('id', prod.id);
+          if (updErr) throw updErr;
+          return prod.id as string;
+        };
 
-        const { data: novoProd, error: insertErr } = await (supabase as any)
-          .from('produtos')
-          .insert({
-            codigo: codItem,
-            codigo_fabrica: codItem,
-            codigo_interno: '',
-            nome: (item.xProd || `Peça NF ${data.numero}`).trim(),
-            ncm: item.ncm || '',
-            marca: (data.emitenteNome && !data.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? data.emitenteNome : 'Geral').trim(),
-            aplicacao: 'A definir / Consultar compatibilidade',
-            categoria: 'Geral',
-            tipo_veiculo: 'Carro',
-            estoque_total: qtdItem,
-            estoque_minimo: 1,
-            preco_venda: precoVendaSugerido,
-            markup_percentual: opcoes.markupConfig,
-            localizacao: 'Corredor A-Prateleira 01-G-01',
-            icms_percentual: item.pICMS || 0,
-            ipi_percentual: item.pIPI || 0,
-            pis_percentual: item.pPIS || 0,
-            cofins_percentual: item.pCOFINS || 0,
-          })
-          .select('id')
-          .single();
+        if (prodExistente) {
+          produtoId = await somarAoExistente(prodExistente);
+        } else {
+          const precoVendaSugerido =
+            custoUnitarioReal > 0
+              ? Math.round(custoUnitarioReal * (1 + opcoes.markupConfig / 100) * 100) / 100
+              : 0;
 
-        if (insertErr) throw insertErr;
-        produtoId = (novoProd as any).id;
+          const { data: novoProd, error: insertErr } = await (supabase as any)
+            .from('produtos')
+            .insert({
+              codigo: codItem,
+              codigo_fabrica: codItem,
+              codigo_interno: item.cEan || '',
+              nome: (item.xProd || `Peça NF ${data.numero}`).trim(),
+              ncm: item.ncm || '',
+              marca: (data.emitenteNome && !data.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? data.emitenteNome : 'Geral').trim(),
+              aplicacao: 'A definir / Consultar compatibilidade',
+              categoria: 'Geral',
+              tipo_veiculo: 'Carro',
+              estoque_total: qtdItem,
+              estoque_minimo: 1,
+              preco_venda: precoVendaSugerido,
+              markup_percentual: opcoes.markupConfig,
+              localizacao: 'Corredor A-Prateleira 01-G-01',
+              icms_percentual: item.pICMS || 0,
+              ipi_percentual: item.pIPI || 0,
+              pis_percentual: item.pPIS || 0,
+              cofins_percentual: item.pCOFINS || 0,
+            })
+            .select('id')
+            .single();
+
+          if (insertErr) {
+            // Se houver colisão de código UNIQUE (ex.: mesmo cProd em outro item/case), localiza e soma sem abortar a nota
+            const colidiuCodigo =
+              insertErr.code === '23505' || String(insertErr.message || '').toLowerCase().includes('duplicate key');
+            if (colidiuCodigo) {
+              const encontrado = await buscarProdutoExistente(codItem, item.xProd);
+              if (encontrado) {
+                produtoId = await somarAoExistente(encontrado);
+              } else {
+                const codUnico = `${codItem}-${idx + 1}`;
+                const { data: retryProd, error: retryErr } = await (supabase as any)
+                  .from('produtos')
+                  .insert({
+                    codigo: codUnico,
+                    codigo_fabrica: codItem,
+                    codigo_interno: item.cEan || '',
+                    nome: (item.xProd || `Peça NF ${data.numero}`).trim(),
+                    ncm: item.ncm || '',
+                    marca: (data.emitenteNome && !data.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? data.emitenteNome : 'Geral').trim(),
+                    aplicacao: 'A definir / Consultar compatibilidade',
+                    categoria: 'Geral',
+                    tipo_veiculo: 'Carro',
+                    estoque_total: qtdItem,
+                    estoque_minimo: 1,
+                    preco_venda: precoVendaSugerido,
+                    markup_percentual: opcoes.markupConfig,
+                    localizacao: 'Corredor A-Prateleira 01-G-01',
+                    icms_percentual: item.pICMS || 0,
+                    ipi_percentual: item.pIPI || 0,
+                    pis_percentual: item.pPIS || 0,
+                    cofins_percentual: item.pCOFINS || 0,
+                  })
+                  .select('id')
+                  .single();
+                if (retryErr) throw retryErr;
+                produtoId = (retryProd as any).id;
+              }
+            } else {
+              throw insertErr;
+            }
+          } else {
+            produtoId = (novoProd as any).id;
+          }
+        }
+
+        await (supabase as any).from('lotes').insert({
+          produto_id: produtoId,
+          fornecedor: data.emitenteNome || '—',
+          preco_custo: custoUnitarioReal,
+          quantidade: qtdItem,
+          data_entrada: (data.dataEmissao || new Date().toISOString()).split('T')[0],
+          nfe_chave: data.chaveAcesso,
+        });
+
+        processados++;
+      } catch (itemErr: any) {
+        falhasItens.push({
+          item: `${item.cProd || idx + 1} - ${item.xProd || 'Item'}`,
+          erro: itemErr?.message || 'Erro ao gravar item',
+        });
       }
-
-      await (supabase as any).from('lotes').insert({
-        produto_id: produtoId,
-        fornecedor: data.emitenteNome || '—',
-        preco_custo: Number(item.vUnCom || 0),
-        quantidade: qtdItem,
-        data_entrada: (data.dataEmissao || new Date().toISOString()).split('T')[0],
-        nfe_chave: data.chaveAcesso,
-      });
-
-      processados++;
     }
 
     const nfePayload = {
@@ -833,7 +906,13 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       }
     }
 
-    return { status: 'imported', processados, data };
+    return {
+      status: 'imported',
+      processados,
+      totalItensXml: data.itens.length,
+      falhasItens,
+      data,
+    };
   };
 
   const salvarXmlBaixadoNoBanco = async (xmlRaw: string, userId?: string) => {
@@ -902,10 +981,18 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
       setImportedCount(res.processados);
       setStatus('done');
-      toast({
-        title: 'Entrada no estoque concluída!',
-        description: `${res.processados} item(ns) criado(s)/somado(s) ao estoque com sucesso.`,
-      });
+      if (res.falhasItens.length > 0) {
+        toast({
+          title: `Entrada parcial (${res.processados}/${res.totalItensXml} itens)`,
+          description: `${res.falhasItens.length} item(ns) falharam: ${res.falhasItens.map(f => `${f.item} (${f.erro})`).slice(0, 2).join('; ')}`,
+          variant: 'destructive',
+        });
+      } else {
+        toast({
+          title: 'Entrada no estoque concluída!',
+          description: `${res.processados} de ${res.totalItensXml} item(ns) criado(s)/somado(s) ao estoque com sucesso.`,
+        });
+      }
     } catch (err: any) {
       toast({ title: 'Erro ao importar', description: err.message, variant: 'destructive' });
       setStatus('error');
@@ -1030,6 +1117,13 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
             if (entRes.status === 'duplicate') {
               jaImportadas++;
             } else {
+              if (entRes.falhasItens.length > 0) {
+                erros.push({
+                  chave: itemRes.chaveAcesso,
+                  numero: notaMeta?.numero || entRes.data.numero,
+                  motivo: `${entRes.processados}/${entRes.totalItensXml} itens importados; falhas: ${entRes.falhasItens.map(f => f.item).slice(0, 2).join(', ')}`,
+                });
+              }
               sucesso++;
             }
           } else {
@@ -1861,28 +1955,72 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
             </div>
           )}
 
-          {/* MÉTODO 3: Upload tradicional de arquivo XML */}
+          {/* MÉTODO 3: Upload tradicional de arquivo(s) XML */}
           {metodo === 'upload' && (
-            <div
-              className={cn(
-                'rounded-xl border-2 border-dashed p-12 text-center transition-colors cursor-pointer bg-card animate-fade-in',
-                dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50 hover:bg-muted/30'
+            <div className="space-y-4 animate-fade-in">
+              <div
+                className={cn(
+                  'rounded-xl border-2 border-dashed p-12 text-center transition-colors cursor-pointer bg-card',
+                  dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50 hover:bg-muted/30'
+                )}
+                onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={handleDrop}
+                onClick={() => fileRef.current?.click()}
+              >
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".xml"
+                  multiple
+                  className="hidden"
+                  onChange={e => e.target.files?.length && handleFiles(e.target.files)}
+                />
+                {status === 'parsing' || processandoLote ? (
+                  <Loader2 className="mx-auto h-10 w-10 animate-spin text-primary mb-4" />
+                ) : (
+                  <Upload className="mx-auto h-10 w-10 text-muted-foreground mb-4" />
+                )}
+                <p className="font-semibold text-foreground mb-1">
+                  {processandoLote
+                    ? `Importando XML ${processandoLote.atual} de ${processandoLote.total} (${processandoLote.chaveAtual || ''})…`
+                    : status === 'parsing'
+                      ? 'Processando XML…'
+                      : 'Arraste um ou vários arquivos XML aqui ou clique para selecionar'}
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  Suporta XML oficial SEFAZ Layout 4.00 (1 arquivo abre conferência detalhada; 2+ arquivos importam em lote)
+                </p>
+              </div>
+
+              {resumoLote && (
+                <div className="rounded-xl border bg-muted/30 p-3.5 text-xs space-y-2 animate-fade-in">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-foreground flex items-center gap-1.5">
+                      <CheckCircle2 size={15} className="text-emerald-600" />
+                      {resumoLote.acao}: {resumoLote.sucesso} concluída(s) de {resumoLote.total}
+                      {resumoLote.jaImportadas > 0 && ` · ${resumoLote.jaImportadas} já importada(s)`}
+                      {resumoLote.erros.length > 0 && ` · ${resumoLote.erros.length} falha(s)`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setResumoLote(null)}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  {resumoLote.erros.length > 0 && (
+                    <div className="space-y-1 max-h-32 overflow-y-auto pt-1 border-t">
+                      {resumoLote.erros.map((err, i) => (
+                        <p key={`${err.chave}-${i}`} className="text-[11px] text-destructive">
+                          • {err.numero || err.chave}: {err.motivo}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
-              onDragOver={e => { e.preventDefault(); setDragOver(true); }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={handleDrop}
-              onClick={() => fileRef.current?.click()}
-            >
-              <input ref={fileRef} type="file" accept=".xml" className="hidden" onChange={e => e.target.files?.[0] && handleFile(e.target.files[0])} />
-              {status === 'parsing' ? (
-                <Loader2 className="mx-auto h-10 w-10 animate-spin text-primary mb-4" />
-              ) : (
-                <Upload className="mx-auto h-10 w-10 text-muted-foreground mb-4" />
-              )}
-              <p className="font-semibold text-foreground mb-1">
-                {status === 'parsing' ? 'Processando XML…' : 'Arraste o arquivo XML ou clique para selecionar'}
-              </p>
-              <p className="text-sm text-muted-foreground">Suporta arquivos XML oficiais da NF-e padrão SEFAZ Layout 4.00</p>
             </div>
           )}
         </div>
@@ -1914,9 +2052,37 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                 </div>
               ))}
             </div>
-            <div className="mt-3 pt-3 border-t">
+            <div className="mt-3 pt-3 border-t space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs bg-muted/25 rounded-lg p-2.5">
+                <div>
+                  <span className="text-[10px] uppercase text-muted-foreground block">Produtos</span>
+                  <span className="font-semibold">{nfeData.vProdTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-muted-foreground block">Frete</span>
+                  <span className="font-semibold">{nfeData.vFreteTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-muted-foreground block">ICMS-ST</span>
+                  <span className="font-semibold">{nfeData.vSTTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-muted-foreground block">IPI</span>
+                  <span className="font-semibold">{nfeData.vIPITotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-muted-foreground block">Desconto</span>
+                  <span className="font-semibold text-amber-600">-{nfeData.vDescTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-muted-foreground block">Total NF-e</span>
+                  <span className="font-bold text-emerald-600">{nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                </div>
+              </div>
               <p className="text-xs text-muted-foreground font-mono break-all">
                 Chave: {formatarChave44(nfeData.chaveAcesso)}
+                {nfeData.nProt && ` · Prot: ${nfeData.nProt}`}
+                {nfeData.transportadoraNome && ` · Transp: ${nfeData.transportadoraNome}`}
               </p>
             </div>
           </div>
@@ -1968,15 +2134,31 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                     onClick={() =>
                       setItemParaCadastrar({
                         item: {
+                          nItem: nfeData.itens.length + 1,
                           cProd: `PRD-${nfeData.numero}-${nfeData.itens.length + 1}`,
                           xProd: '',
                           ncm: '',
+                          cfop: '5102',
+                          uCom: 'UN',
                           qCom: 1,
                           vUnCom: 0,
+                          vProd: 0,
+                          vDesc: 0,
+                          vFrete: 0,
+                          vSeg: 0,
+                          vOutro: 0,
+                          vICMS: 0,
                           pICMS: 0,
+                          vICMSST: 0,
+                          pICMSST: 0,
+                          vIPI: 0,
                           pIPI: 0,
+                          vPIS: 0,
                           pPIS: 0,
+                          vCOFINS: 0,
                           pCOFINS: 0,
+                          custoRealTotal: 0,
+                          custoRealUnitario: 0,
                         },
                         index: nfeData.itens.length,
                       })
@@ -1994,22 +2176,38 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                   <tr>
                     <th>Código</th>
                     <th>Descrição</th>
-                    <th>Qtd</th>
+                    <th>Un / Qtd</th>
+                    <th>CFOP</th>
                     <th>Vl. Unit.</th>
-                    <th>Total</th>
+                    <th>Imp. / Frete</th>
+                    <th>Custo Real Unit.</th>
+                    <th>Total Real</th>
                     <th>Ação no Estoque & Compatibilidade</th>
                   </tr>
                 </thead>
                 <tbody>
                   {nfeData.itens.map((it, idx) => {
                     const acao = acoes[idx];
+                    const extrasItem = it.vFrete + it.vSeg + it.vOutro + it.vIPI + it.vICMSST - it.vDesc;
                     return (
                       <tr key={idx} className="hover:bg-muted/40 transition-colors">
-                        <td className="font-mono text-xs">{it.cProd}</td>
+                        <td className="font-mono text-xs">
+                          <div>{it.cProd}</div>
+                          {it.cEan && <span className="text-[10px] text-muted-foreground">{it.cEan}</span>}
+                        </td>
                         <td className="font-medium text-xs max-w-xs truncate" title={it.xProd}>{it.xProd}</td>
-                        <td className="text-xs font-semibold">{it.qCom}</td>
+                        <td className="text-xs font-semibold">{it.qCom} {it.uCom || 'UN'}</td>
+                        <td className="font-mono text-xs text-muted-foreground">{it.cfop || '—'}</td>
                         <td className="text-xs">{it.vUnCom.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
-                        <td className="text-xs font-semibold">{(it.qCom * it.vUnCom).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
+                        <td className="text-[11px] text-muted-foreground">
+                          {extrasItem !== 0 ? extrasItem.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—'}
+                        </td>
+                        <td className="text-xs font-semibold text-emerald-600">
+                          {(it.custoRealUnitario || it.vUnCom).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                        </td>
+                        <td className="text-xs font-semibold">
+                          {(it.custoRealTotal || (it.qCom * it.vUnCom)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                        </td>
                         <td>
                           {acao?.acao === 'criar' && (
                             <div className="flex items-center gap-2 flex-wrap">
@@ -2154,8 +2352,8 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
             nome: itemParaCadastrar.item.xProd.includes('PECA AUTOMOTIVA RECEBIDA VIA SEFAZ') ? '' : itemParaCadastrar.item.xProd,
             marca: nfeData?.emitenteNome && !nfeData.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? nfeData.emitenteNome : '',
             ncm: itemParaCadastrar.item.ncm || '',
-            preco_custo: itemParaCadastrar.item.vUnCom,
-            preco_venda: Math.round(itemParaCadastrar.item.vUnCom * 1.5 * 100) / 100,
+            preco_custo: itemParaCadastrar.item.custoRealUnitario || itemParaCadastrar.item.vUnCom,
+            preco_venda: Math.round((itemParaCadastrar.item.custoRealUnitario || itemParaCadastrar.item.vUnCom) * 1.5 * 100) / 100,
             markup_percentual: Number(config?.markup_padrao || 50) || 50,
             quantidade_inicial: Math.max(1, Math.round(Number(itemParaCadastrar.item.qCom || 1))),
             fornecedor_inicial: nfeData?.emitenteNome && !nfeData.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? nfeData.emitenteNome : '',
@@ -2517,45 +2715,52 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                       <tr>
                         <th>Código</th>
                         <th>Descrição da Peça</th>
-                        <th>NCM</th>
-                        <th>Qtd</th>
-                        <th>Preço Custo Unit.</th>
-                        <th>Total de Custo</th>
-                        <th>ICMS</th>
-                        <th>IPI</th>
-                        <th>PIS/COFINS</th>
+                        <th>NCM / CFOP</th>
+                        <th>Un / Qtd</th>
+                        <th>Vl. Unit. NF</th>
+                        <th>Frete/IPI/ST</th>
+                        <th>Custo Real Unit.</th>
+                        <th>Total Real</th>
+                        <th>ICMS / IPI</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {itensGradeNota.map((it, idx) => (
-                        <tr key={idx} className="hover:bg-muted/40 transition-colors">
-                          <td className="font-mono text-xs font-semibold">{it.cProd}</td>
-                          <td className="font-medium text-xs max-w-xs truncate" title={it.xProd}>{it.xProd}</td>
-                          <td className="font-mono text-xs text-muted-foreground">{it.ncm || '—'}</td>
-                          <td className="text-xs font-bold text-foreground">{it.qCom}</td>
-                          <td className="text-xs font-semibold text-emerald-600">
-                            {it.vUnCom.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                          </td>
-                          <td className="text-xs font-bold text-foreground">
-                            {(it.qCom * it.vUnCom).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                          </td>
-                          <td className="text-[11px] text-muted-foreground">{it.pICMS ? `${it.pICMS}%` : '—'}</td>
-                          <td className="text-[11px] text-muted-foreground">{it.pIPI ? `${it.pIPI}%` : '—'}</td>
-                          <td className="text-[11px] text-muted-foreground">
-                            {it.pPIS || it.pCOFINS ? `${it.pPIS || 0}% / ${it.pCOFINS || 0}%` : '—'}
-                          </td>
-                        </tr>
-                      ))}
+                      {itensGradeNota.map((it, idx) => {
+                        const encargos = it.vFrete + it.vSeg + it.vOutro + it.vIPI + it.vICMSST - it.vDesc;
+                        return (
+                          <tr key={idx} className="hover:bg-muted/40 transition-colors">
+                            <td className="font-mono text-xs font-semibold">{it.cProd}</td>
+                            <td className="font-medium text-xs max-w-xs truncate" title={it.xProd}>{it.xProd}</td>
+                            <td className="font-mono text-xs text-muted-foreground">{it.ncm || '—'}{it.cfop ? ` · ${it.cfop}` : ''}</td>
+                            <td className="text-xs font-bold text-foreground">{it.qCom} {it.uCom || 'UN'}</td>
+                            <td className="text-xs">
+                              {it.vUnCom.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                            </td>
+                            <td className="text-[11px] text-muted-foreground">
+                              {encargos !== 0 ? encargos.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—'}
+                            </td>
+                            <td className="text-xs font-semibold text-emerald-600">
+                              {(it.custoRealUnitario || it.vUnCom).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                            </td>
+                            <td className="text-xs font-bold text-foreground">
+                              {(it.custoRealTotal || (it.qCom * it.vUnCom)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                            </td>
+                            <td className="text-[11px] text-muted-foreground">
+                              {it.pICMS ? `${it.pICMS}%` : '—'} / {it.pIPI ? `${it.pIPI}%` : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                     <tfoot>
                       <tr className="bg-muted/20 font-bold text-xs border-t">
                         <td colSpan={3} className="text-right">TOTAIS DA NOTA:</td>
                         <td>{itensGradeNota.reduce((acc, i) => acc + i.qCom, 0)} un</td>
-                        <td>—</td>
-                        <td className="text-emerald-600 font-bold">
-                          {itensGradeNota.reduce((acc, i) => acc + (i.qCom * i.vUnCom), 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                        </td>
                         <td colSpan={3}>—</td>
+                        <td className="text-emerald-600 font-bold">
+                          {itensGradeNota.reduce((acc, i) => acc + (i.custoRealTotal || (i.qCom * i.vUnCom)), 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                        </td>
+                        <td>—</td>
                       </tr>
                     </tfoot>
                   </table>

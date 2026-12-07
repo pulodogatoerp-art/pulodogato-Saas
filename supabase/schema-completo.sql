@@ -357,6 +357,17 @@ INSERT INTO storage.buckets (id, name, public)
 VALUES ('certificados-a1', 'certificados-a1', false)
 ON CONFLICT (id) DO NOTHING;
 
+DROP POLICY IF EXISTS "Autenticados leem certificados-a1" ON storage.objects;
+CREATE POLICY "Autenticados leem certificados-a1"
+ON storage.objects FOR SELECT TO authenticated
+USING (bucket_id = 'certificados-a1');
+
+DROP POLICY IF EXISTS "Admins gerenciam certificados-a1" ON storage.objects;
+CREATE POLICY "Admins gerenciam certificados-a1"
+ON storage.objects FOR ALL TO authenticated
+USING (bucket_id = 'certificados-a1' AND public.has_role(auth.uid(), 'admin'))
+WITH CHECK (bucket_id = 'certificados-a1' AND public.has_role(auth.uid(), 'admin'));
+
 -- 16. PERMISSÕES GLOBAIS (GRANTS) PARA PUBLIC / AUTHENTICATED
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO authenticated, service_role;

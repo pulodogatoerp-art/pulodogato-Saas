@@ -80,6 +80,23 @@ export default function CertificadoA1() {
 
       if (uploadError) throw uploadError;
 
+      // Sincroniza cópia gitignored na ponte HTTP/1.1 local (best-effort)
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const pfxBase64 = btoa(bin);
+        const bridgeUrl = (localStorage.getItem('pulodogato_especialista_bridge_url') || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+        await fetch(`${bridgeUrl}/sefaz-dfe/salvar-certificado`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pfxBase64, arquivo: fileName }),
+        }).catch(() => null);
+      } catch {
+        // Ignora se a ponte local estiver desligada
+      }
+
       // Atualiza configurações com o novo arquivo
       await supabase.from('configuracoes').upsert([
         { chave: 'nfe_certificado_status', valor: 'ativo', updated_at: new Date().toISOString() },

@@ -61,6 +61,13 @@ EVENTO_ENDPOINTS = {
     "2": "https://hom.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx",
 }
 
+SOAP_ACTIONS = {
+    "dist": "http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse",
+    "evento": "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF",
+}
+
+LOCAL_CERTS_DIR = Path(__file__).resolve().parent / ".local-certs"
+
 
 def _limpar_digitos(valor: Any) -> str:
     return re.sub(r"\D", "", str(valor or ""))
@@ -171,18 +178,56 @@ def _baixar_pfx_supabase_storage(
 
     for nome in candidatos:
         encoded_path = urllib.parse.quote(f"empresa/{nome}", safe="/")
-        try:
-            status, data = _http_request_raw(
-                f"{base_url}/storage/v1/object/certificados-a1/{encoded_path}",
-                headers=storage_headers,
-                timeout=20,
-            )
-            if 200 <= status < 300 and data:
-                return data
-        except Exception:
-            continue
+        for url_dl in (
+            f"{base_url}/storage/v1/object/authenticated/certificados-a1/{encoded_path}",
+            f"{base_url}/storage/v1/object/certificados-a1/{encoded_path}",
+        ):
+            try:
+                status, data = _http_request_raw(
+                    url_dl,
+                    headers=storage_headers,
+                    timeout=20,
+                )
+                if 200 <= status < 300 and data:
+                    return data
+            except Exception:
+                continue
 
     return None
+
+
+def _buscar_pfx_local_dir() -> bytes | None:
+    if not LOCAL_CERTS_DIR.is_dir():
+        return None
+    arquivos = sorted(
+        (p for p in LOCAL_CERTS_DIR.iterdir() if p.is_file() and re.search(r"\.(pfx|p12)$", p.name, re.IGNORECASE)),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for arq in arquivos:
+        try:
+            data = arq.read_bytes()
+            if data:
+                return data
+        except OSError:
+            continue
+    return None
+
+
+def salvar_certificado_local(pfx_base64: str, filename: str = "certificado-a1.pfx") -> dict[str, Any]:
+    """Salva uma cópia local gitignored do .pfx para uso direto da ponte HTTP/1.1."""
+    if not pfx_base64 or not str(pfx_base64).strip():
+        raise ValueError("Conteúdo base64 do certificado .pfx é obrigatório.")
+    raw = base64.b64decode(str(pfx_base64).strip())
+    if not raw:
+        raise ValueError("Arquivo .pfx vazio.")
+    LOCAL_CERTS_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename or "certificado-a1.pfx").name)
+    if not re.search(r"\.(pfx|p12)$", safe_name, re.IGNORECASE):
+        safe_name += ".pfx"
+    destino = LOCAL_CERTS_DIR / safe_name
+    destino.write_bytes(raw)
+    return {"ok": True, "arquivo": safe_name, "tamanho": len(raw)}
 
 
 def carregar_certificado_a1(payload: dict[str, Any], config_map: dict[str, str], base_url: str, headers: dict[str, str]) -> dict[str, Any]:
@@ -209,6 +254,9 @@ def carregar_certificado_a1(payload: dict[str, Any], config_map: dict[str, str],
         pfx_path_str = str(payload.get("pfxPath") or os.environ.get("SEFAZ_PFX_PATH") or "").strip()
         if pfx_path_str and Path(pfx_path_str).is_file():
             pfx_bytes = Path(pfx_path_str).read_bytes()
+
+    if not pfx_bytes:
+        pfx_bytes = _buscar_pfx_local_dir()
 
     if not pfx_bytes:
         arquivo = config_map.get("nfe_certificado_arquivo", "")
@@ -272,6 +320,7 @@ def post_soap_http11(
     soap_xml: str,
     ssl_ctx: ssl.SSLContext,
     *,
+    soap_action: str = "",
     timeout: int = 35,
 ) -> str:
     """Envia envelope SOAP 1.2 estritamente em HTTP/1.1 via mTLS."""
@@ -285,12 +334,19 @@ def post_soap_http11(
     conn = http.client.HTTPSConnection(host, port, context=ssl_ctx, timeout=timeout)
     try:
         payload_bytes = soap_xml.encode("utf-8")
+        content_type = (
+            f'application/soap+xml; charset=utf-8; action="{soap_action}"'
+            if soap_action
+            else "application/soap+xml; charset=utf-8"
+        )
         headers = {
             "Host": host,
-            "Content-Type": "application/soap+xml; charset=utf-8",
+            "Content-Type": content_type,
             "Content-Length": str(len(payload_bytes)),
             "Connection": "close",
         }
+        if soap_action:
+            headers["SOAPAction"] = f'"{soap_action}"'
         conn.request("POST", path, body=payload_bytes, headers=headers)
         resp = conn.getresponse()
         raw = resp.read().decode("utf-8", errors="replace")
@@ -420,14 +476,12 @@ def build_manifestacao_ciencia_soap(
         'xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
         'xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">'
         "<soap12:Body>"
-        '<nfeRecepcaoEventoNF xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">'
-        "<nfeDadosMsg>"
+        '<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">'
         f'<envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">'
         f"<idLote>{id_lote}</idLote>"
         f"{evento_xml}"
         "</envEvento>"
         "</nfeDadosMsg>"
-        "</nfeRecepcaoEventoNF>"
         "</soap12:Body>"
         "</soap12:Envelope>"
     )
@@ -620,7 +674,7 @@ def listar_notas_dfe(payload: dict[str, Any]) -> dict[str, Any]:
     creds = carregar_certificado_a1(payload, config_map, base_url, headers)
 
     ult_nsu_atual = _limpar_digitos(payload.get("ultNSU") or "0").zfill(15)[-15:]
-    max_paginas = max(1, min(5, int(payload.get("maxPaginas") or 3)))
+    max_paginas = max(1, min(20, int(payload.get("maxPaginas") or 10)))
     dist_endpoint = DIST_ENDPOINTS[params["tpAmb"]]
 
     notas_map: dict[str, dict[str, Any]] = {}
@@ -631,14 +685,14 @@ def listar_notas_dfe(payload: dict[str, Any]) -> dict[str, Any]:
     paginas_consultadas = 0
 
     with _criar_ssl_context(creds["cert_chain_pem"], creds["key_pem"]) as ssl_ctx:
-        for _ in range(max_paginas):
+        for idx_pag in range(max_paginas):
             soap = build_dist_dfe_soap(
                 tp_amb=params["tpAmb"],
                 c_uf_autor=params["cUFAutor"],
                 cnpj=params["cnpj"],
                 ult_nsu=ult_nsu_atual,
             )
-            xml_resp = post_soap_http11(dist_endpoint, soap, ssl_ctx)
+            xml_resp = post_soap_http11(dist_endpoint, soap, ssl_ctx, soap_action=SOAP_ACTIONS["dist"])
             parsed = parse_ret_dist_dfe(xml_resp, cnpj_destinatario=params["cnpj"])
             paginas_consultadas += 1
 
@@ -657,6 +711,8 @@ def listar_notas_dfe(payload: dict[str, Any]) -> dict[str, Any]:
             # 138 = Documento(s) localizado(s); se ultNSU < maxNSU, há mais páginas
             if c_stat != "138" or int(ult_nsu_atual or "0") >= int(max_nsu or "0"):
                 break
+            if idx_pag + 1 < max_paginas:
+                time.sleep(0.25)
 
     for ch in canceladas:
         if ch in notas_map:
@@ -710,7 +766,7 @@ def _consultar_e_manifestar_chave(
         cnpj=params["cnpj"],
         chave_acesso=chave_limpa,
     )
-    resp1 = post_soap_http11(dist_endpoint, soap1, ssl_ctx)
+    resp1 = post_soap_http11(dist_endpoint, soap1, ssl_ctx, soap_action=SOAP_ACTIONS["dist"])
     parsed1 = parse_ret_dist_dfe(resp1, cnpj_destinatario=params["cnpj"])
     c_stat = parsed1["cStat"]
     x_motivo = parsed1["xMotivo"]
@@ -737,6 +793,8 @@ def _consultar_e_manifestar_chave(
         }
 
     manifestada = False
+    evento_c_stat = ""
+    evento_motivo = ""
     if manifestar_ciencia:
         evento_soap = build_manifestacao_ciencia_soap(
             chave_acesso=chave_limpa,
@@ -746,40 +804,58 @@ def _consultar_e_manifestar_chave(
             cert_der_b64=creds["cert_der_b64"],
         )
         try:
-            ev_resp = post_soap_http11(evento_endpoint, evento_soap, ssl_ctx)
+            ev_resp = post_soap_http11(evento_endpoint, evento_soap, ssl_ctx, soap_action=SOAP_ACTIONS["evento"])
             ev_root = ET.fromstring(ev_resp)
-            # infEvento pode estar dentro de retEvento -> cStat 135 (registrado) ou 573 (duplicidade = já manifestada)
-            ret_ev_node = _find_child(ev_root, "retEvento")
-            ret_ev = ret_ev_node if ret_ev_node is not None else ev_root
-            ev_c_stat = _find_text(ret_ev, "cStat")
-            if ev_c_stat in ("135", "136", "573"):
-                manifestada = True
-                time.sleep(1.2)
-        except Exception:
-            pass
+            fault_txt = _find_text(ev_root, "Text", "faultstring")
+            if fault_txt:
+                evento_c_stat = "SOAP_FAULT"
+                evento_motivo = fault_txt
+            else:
+                ret_ev_node = _find_child(ev_root, "retEvento")
+                ret_ev = ret_ev_node if ret_ev_node is not None else ev_root
+                evento_c_stat = _find_text(ret_ev, "cStat")
+                evento_motivo = _find_text(ret_ev, "xMotivo")
+                if evento_c_stat in ("135", "136", "573"):
+                    manifestada = True
+                    time.sleep(2.0)
+        except Exception as exc_ev:
+            evento_c_stat = "ERR_EVENTO"
+            evento_motivo = str(exc_ev)
 
-        soap2 = build_dist_dfe_soap(
-            tp_amb=params["tpAmb"],
-            c_uf_autor=params["cUFAutor"],
-            cnpj=params["cnpj"],
-            chave_acesso=chave_limpa,
-        )
-        resp2 = post_soap_http11(dist_endpoint, soap2, ssl_ctx)
-        parsed2 = parse_ret_dist_dfe(resp2, cnpj_destinatario=params["cnpj"])
-        c_stat = parsed2["cStat"] or c_stat
-        x_motivo = parsed2["xMotivo"] or x_motivo
+        for tentativa in range(2):
+            soap2 = build_dist_dfe_soap(
+                tp_amb=params["tpAmb"],
+                c_uf_autor=params["cUFAutor"],
+                cnpj=params["cnpj"],
+                chave_acesso=chave_limpa,
+            )
+            resp2 = post_soap_http11(dist_endpoint, soap2, ssl_ctx, soap_action=SOAP_ACTIONS["dist"])
+            parsed2 = parse_ret_dist_dfe(resp2, cnpj_destinatario=params["cnpj"])
+            c_stat = parsed2["cStat"] or c_stat
+            x_motivo = parsed2["xMotivo"] or x_motivo
 
-        for nota in parsed2["notas"]:
-            if nota.get("temXmlCompleto") and nota.get("xmlText"):
-                return {
-                    "ok": True,
-                    "chaveAcesso": chave_limpa,
-                    "xmlText": nota["xmlText"],
-                    "origem": "sefaz_dfe",
-                    "cStat": c_stat,
-                    "xMotivo": x_motivo,
-                    "manifestada": manifestada,
-                }
+            for nota in parsed2["notas"]:
+                if nota.get("temXmlCompleto") and nota.get("xmlText"):
+                    return {
+                        "ok": True,
+                        "chaveAcesso": chave_limpa,
+                        "xmlText": nota["xmlText"],
+                        "origem": "sefaz_dfe",
+                        "cStat": c_stat,
+                        "xMotivo": x_motivo,
+                        "manifestada": manifestada,
+                        "eventoCStat": evento_c_stat,
+                        "eventoMotivo": evento_motivo,
+                    }
+
+            if tentativa == 0 and manifestada and c_stat == "137":
+                time.sleep(2.5)
+                continue
+            break
+
+    detalhe_ev = ""
+    if evento_c_stat or evento_motivo:
+        detalhe_ev = f" | Ciência 210210 ({evento_c_stat or '—'}): {evento_motivo}"
 
     return {
         "ok": False,
@@ -787,7 +863,9 @@ def _consultar_e_manifestar_chave(
         "cStat": c_stat,
         "xMotivo": x_motivo,
         "manifestada": manifestada,
-        "erro": f"SEFAZ ({c_stat or 'sem código'}): {x_motivo or 'XML completo ainda não disponibilizado.'}",
+        "eventoCStat": evento_c_stat,
+        "eventoMotivo": evento_motivo,
+        "erro": f"SEFAZ ({c_stat or 'sem código'}): {x_motivo or 'XML completo ainda não disponibilizado.'}{detalhe_ev}",
     }
 
 
