@@ -31,6 +31,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+try:
+    import sefaz_dfe_bridge
+except ImportError:  # pragma: no cover
+    sefaz_dfe_bridge = None  # type: ignore[assignment]
+
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -609,6 +614,7 @@ def _criar_handler():
                         "nvidia_configured": bool(os.environ.get("NVIDIA_API_KEY")),
                         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
                         "pypdf_available": has_pypdf,
+                        "sefaz_dfe_available": bool(sefaz_dfe_bridge and sefaz_dfe_bridge.CRYPTOGRAPHY_AVAILABLE),
                     },
                 )
                 return
@@ -650,6 +656,29 @@ def _criar_handler():
                         config_override=payload.get("config") or {},
                     )
                     self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "erro": str(exc)})
+                return
+
+            if route in ("/sefaz-dfe/listar", "/sefaz-dfe/baixar", "/sefaz-dfe/baixar-lote"):
+                if not sefaz_dfe_bridge:
+                    self._send_json(501, {"ok": False, "erro": "Módulo sefaz_dfe_bridge indisponível no servidor local."})
+                    return
+                try:
+                    payload = json.loads(raw_body.decode("utf-8") or "{}")
+                    if route == "/sefaz-dfe/listar":
+                        res = sefaz_dfe_bridge.listar_notas_dfe(payload)
+                        self._send_json(200, res)
+                    elif route == "/sefaz-dfe/baixar":
+                        res = sefaz_dfe_bridge.baixar_xml_dfe(payload)
+                        self._send_json(200 if res.get("ok") else 422, res)
+                    else:
+                        res = sefaz_dfe_bridge.baixar_lote_dfe(payload)
+                        self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "erro": str(exc)})
+                except FileNotFoundError as exc:
+                    self._send_json(404, {"ok": False, "erro": str(exc)})
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "erro": str(exc)})
                 return

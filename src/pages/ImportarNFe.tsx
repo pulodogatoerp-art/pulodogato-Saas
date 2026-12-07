@@ -26,8 +26,10 @@ import {
   formatarChave44,
   formatarCnpj,
   baixarXmlSefazPorChave,
-  listarNotasEmitidasContraCnpj,
-  NotaRecebidaDFe
+  baixarXmlSefazEmLote,
+  consultarNotasEmitidasContraCnpj,
+  NotaRecebidaDFe,
+  ResultadoConsultaDFe,
 } from '@/services/sefazDownloadService';
 
 interface NFeData {
@@ -144,6 +146,26 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const [chaveInput, setChaveInput] = useState('');
   const [listaDFe, setListaDFe] = useState<NotaRecebidaDFe[]>([]);
   const [carregandoDFe, setCarregandoDFe] = useState(false);
+  const [metaDFe, setMetaDFe] = useState<Omit<ResultadoConsultaDFe, 'notas'> | null>(null);
+  const [xmlsEmMemoria, setXmlsEmMemoria] = useState<Record<string, string>>({});
+  const [selecionadasDFe, setSelecionadasDFe] = useState<Set<string>>(() => new Set());
+  const [filtroDFe, setFiltroDFe] = useState('');
+  const [filtroStatusDFe, setFiltroStatusDFe] = useState<'todas' | 'pendentes' | 'importadas'>('todas');
+  const [manifestarCienciaLote, setManifestarCienciaLote] = useState(true);
+  const [lancarBoletosLote, setLancarBoletosLote] = useState(true);
+  const [processandoLote, setProcessandoLote] = useState<{
+    acao: 'baixar' | 'importar' | 'download';
+    atual: number;
+    total: number;
+    chaveAtual?: string;
+  } | null>(null);
+  const [resumoLote, setResumoLote] = useState<{
+    acao: string;
+    total: number;
+    sucesso: number;
+    jaImportadas: number;
+    erros: Array<{ chave: string; numero?: string; motivo: string }>;
+  } | null>(null);
   const [itemParaCadastrar, setItemParaCadastrar] = useState<{ item: NFeItem; index: number } | null>(null);
   const [isModalMinimizado, setIsModalMinimizado] = useState(false);
   const [savingModal, setSavingModal] = useState(false);
@@ -195,6 +217,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   });
 
   const cnpjEmpresa = config?.['empresa_cnpj'] || '';
+  const ufEmpresa = config?.['empresa_uf'] || 'MS';
   const tokenFocus = config?.['nfe_focus_token'] || '';
   const ambienteSefaz = (config?.['nfe_ambiente'] || 'producao') as 'homologacao' | 'producao';
 
@@ -203,18 +226,50 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     return decodificarChaveAcesso(chaveInput);
   }, [chaveInput]);
 
-  // Carrega lista de notas emitidas contra o CNPJ ao entrar na aba dfe_cnpj
-  const carregarNotasDFe = async () => {
+  // Carrega / sincroniza lista de notas emitidas contra o CNPJ na aba dfe_cnpj
+  const carregarNotasDFe = async (opcoes?: { forcarSefaz?: boolean; reiniciarNsu?: boolean; ultNSU?: string }) => {
     setCarregandoDFe(true);
     try {
-      const notas = await listarNotasEmitidasContraCnpj({
+      const res = await consultarNotasEmitidasContraCnpj({
         cnpjDestinatario: cnpjEmpresa,
+        ufEmitente: ufEmpresa,
         tokenFocus,
         ambiente: ambienteSefaz,
+        forcarSefaz: opcoes?.forcarSefaz,
+        reiniciarNsu: opcoes?.reiniciarNsu,
+        ultNSU: opcoes?.ultNSU,
       });
-      setListaDFe(notas);
+      setListaDFe(res.notas);
+      setMetaDFe({
+        origem: res.origem,
+        cStat: res.cStat,
+        xMotivo: res.xMotivo,
+        aviso: res.aviso,
+        ultNSU: res.ultNSU,
+        maxNSU: res.maxNSU,
+        temMaisPaginas: res.temMaisPaginas,
+        ultimaSync: res.ultimaSync,
+        ponteLocalDisponivel: res.ponteLocalDisponivel,
+      });
+
+      const novosXmls: Record<string, string> = {};
+      for (const n of res.notas) {
+        if (n.xmlRaw && n.xmlRaw.includes('<infNFe')) {
+          novosXmls[n.chaveAcesso] = n.xmlRaw;
+        }
+      }
+      if (Object.keys(novosXmls).length > 0) {
+        setXmlsEmMemoria(prev => ({ ...prev, ...novosXmls }));
+      }
+
+      if (opcoes?.forcarSefaz && res.origem !== 'cache_local') {
+        toast({
+          title: 'Consulta SEFAZ concluída',
+          description: `${res.notas.length} nota(s) encontrada(s) · NSU ${res.ultNSU}/${res.maxNSU}${res.cStat ? ` (cStat ${res.cStat})` : ''}.`,
+        });
+      }
     } catch (e: any) {
-      toast({ title: 'Aviso ao consultar notas contra o CNPJ', description: e.message });
+      toast({ title: 'Aviso ao consultar notas contra o CNPJ', description: e.message, variant: 'destructive' });
     } finally {
       setCarregandoDFe(false);
     }
@@ -222,9 +277,27 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
   useEffect(() => {
     if (metodo === 'dfe_cnpj') {
-      carregarNotasDFe();
+      carregarNotasDFe({ forcarSefaz: false });
     }
   }, [metodo, cnpjEmpresa]);
+
+  // Helper para abrir uma nota já com XML em memória ou baixar da SEFAZ
+  const carregarXmlParaPreview = (xmlRetornado: string) => {
+    setXmlText(xmlRetornado);
+    const data = parseNFeXML(xmlRetornado);
+    setNfeData(data);
+    const dups = extrairDuplicatasXmlNFe(xmlRetornado);
+    setDuplicatasXml(dups);
+    if (dups.length > 0) {
+      setQtdBoletosNfe(dups.length);
+      setPrimeiroVencimentoNfe(dups[0].vencimento);
+    } else {
+      setQtdBoletosNfe(1);
+      setPrimeiroVencimentoNfe(addDaysIsoDate(todayIsoDate(), 30));
+    }
+    setStatus('preview');
+    return data;
+  };
 
   // Baixar XML direto da SEFAZ pela Chave de Acesso
   const handleBaixarPorChave = async (chaveAlvo?: string) => {
@@ -234,31 +307,32 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       return;
     }
 
+    const xmlEmCacheMemoria = xmlsEmMemoria[chaveParaBuscar];
+    if (xmlEmCacheMemoria && xmlEmCacheMemoria.includes('<infNFe')) {
+      const data = carregarXmlParaPreview(xmlEmCacheMemoria);
+      toast({
+        title: 'XML carregado instantaneamente!',
+        description: `Nota Nº ${data.numero} emitida por ${data.emitenteNome} pronta para conferência.`,
+      });
+      return;
+    }
+
     setBaixandoSefaz(true);
     setErroSefaz(null);
     setStatus('parsing');
 
     try {
-      const { xmlText: xmlRetornado, origem } = await baixarXmlSefazPorChave({
+      const { xmlText: xmlRetornado } = await baixarXmlSefazPorChave({
         chaveAcesso: chaveParaBuscar,
         cnpjDestinatario: cnpjEmpresa,
+        ufEmitente: ufEmpresa,
         tokenFocus,
         ambiente: ambienteSefaz,
+        manifestarCiencia: manifestarCienciaLote,
       });
 
-      setXmlText(xmlRetornado);
-      const data = parseNFeXML(xmlRetornado);
-      setNfeData(data);
-      const dups = extrairDuplicatasXmlNFe(xmlRetornado);
-      setDuplicatasXml(dups);
-      if (dups.length > 0) {
-        setQtdBoletosNfe(dups.length);
-        setPrimeiroVencimentoNfe(dups[0].vencimento);
-      } else {
-        setQtdBoletosNfe(1);
-        setPrimeiroVencimentoNfe(addDaysIsoDate(todayIsoDate(), 30));
-      }
-      setStatus('preview');
+      setXmlsEmMemoria(prev => ({ ...prev, [chaveParaBuscar]: xmlRetornado }));
+      const data = carregarXmlParaPreview(xmlRetornado);
 
       toast({
         title: 'NF-e Baixada com Sucesso!',
@@ -560,219 +634,471 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     if (file) handleFile(file);
   };
 
+  // Helper reutilizável para dar entrada no estoque (unitário e em lote)
+  const processarEntradaXmlNoEstoque = async (opcoes: {
+    xmlRaw: string;
+    dadosParsed?: NFeData;
+    acoesCustom?: ItemAcao[];
+    duplicatasCustom?: Array<{ numero: string; vencimento: string; valor: number }>;
+    qtdBoletosCustom?: number;
+    primeiroVencimentoCustom?: string;
+    lancarBoletos: boolean;
+    markupConfig: number;
+    userId?: string;
+    forcarReprocessamento?: boolean;
+  }): Promise<{ status: 'imported' | 'duplicate'; processados: number; data: NFeData }> => {
+    const data = opcoes.dadosParsed || parseNFeXML(opcoes.xmlRaw);
+
+    const { data: existingList } = await (supabase as any)
+      .from('nfe_importadas')
+      .select('id, status')
+      .eq('chave_acesso', data.chaveAcesso)
+      .limit(1);
+    const existing = existingList?.[0];
+
+    if (existing && !opcoes.forcarReprocessamento) {
+      const { data: lotesExistentes } = await (supabase as any)
+        .from('lotes')
+        .select('id')
+        .eq('nfe_chave', data.chaveAcesso)
+        .limit(1);
+
+      const jaCadastrouNoPreview = (opcoes.acoesCustom || []).some(a => a?.jaCadastradoNesteLote);
+      if (lotesExistentes && lotesExistentes.length > 0 && !jaCadastrouNoPreview) {
+        return { status: 'duplicate', processados: 0, data };
+      }
+    }
+
+    let processados = 0;
+
+    for (let idx = 0; idx < data.itens.length; idx++) {
+      const item = data.itens[idx];
+      const acao = opcoes.acoesCustom?.[idx];
+      const qtdItem = Math.max(1, Math.round(Number(item.qCom || 1)));
+      if (acao?.acao === 'ignorar') continue;
+
+      if (acao?.jaCadastradoNesteLote) {
+        processados++;
+        continue;
+      }
+
+      let produtoId: string;
+      const codItem = (item.cProd || `PRD-${Date.now().toString().slice(-6)}-${idx + 1}`).trim();
+
+      let prodExistente: any = null;
+      if (acao?.produtoId) {
+        const { data: byId } = await (supabase as any)
+          .from('produtos')
+          .select('id, estoque_total')
+          .eq('id', acao.produtoId)
+          .limit(1);
+        prodExistente = byId?.[0] || null;
+      }
+      if (!prodExistente) {
+        prodExistente = await buscarProdutoExistente(codItem, item.xProd);
+      }
+
+      if (prodExistente) {
+        produtoId = prodExistente.id;
+        const estoquePrevio = Number(prodExistente.estoque_total || 0);
+        const novoEstoque = estoquePrevio + qtdItem;
+        const { error: updErr } = await (supabase as any)
+          .from('produtos')
+          .update({
+            estoque_total: novoEstoque,
+            icms_percentual: item.pICMS || 0,
+            ipi_percentual: item.pIPI || 0,
+            pis_percentual: item.pPIS || 0,
+            cofins_percentual: item.pCOFINS || 0,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', produtoId);
+        if (updErr) throw updErr;
+      } else {
+        const custoBase = Number(item.vUnCom || 0);
+        const totalImpostos = (item.pICMS || 0) + (item.pIPI || 0) + (item.pPIS || 0) + (item.pCOFINS || 0);
+        const precoVendaSugerido = custoBase > 0
+          ? Math.round(custoBase * (1 + totalImpostos / 100) * (1 + opcoes.markupConfig / 100) * 100) / 100
+          : 0;
+
+        const { data: novoProd, error: insertErr } = await (supabase as any)
+          .from('produtos')
+          .insert({
+            codigo: codItem,
+            codigo_fabrica: codItem,
+            codigo_interno: '',
+            nome: (item.xProd || `Peça NF ${data.numero}`).trim(),
+            ncm: item.ncm || '',
+            marca: (data.emitenteNome && !data.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? data.emitenteNome : 'Geral').trim(),
+            aplicacao: 'A definir / Consultar compatibilidade',
+            categoria: 'Geral',
+            tipo_veiculo: 'Carro',
+            estoque_total: qtdItem,
+            estoque_minimo: 1,
+            preco_venda: precoVendaSugerido,
+            markup_percentual: opcoes.markupConfig,
+            localizacao: 'Corredor A-Prateleira 01-G-01',
+            icms_percentual: item.pICMS || 0,
+            ipi_percentual: item.pIPI || 0,
+            pis_percentual: item.pPIS || 0,
+            cofins_percentual: item.pCOFINS || 0,
+          })
+          .select('id')
+          .single();
+
+        if (insertErr) throw insertErr;
+        produtoId = (novoProd as any).id;
+      }
+
+      await (supabase as any).from('lotes').insert({
+        produto_id: produtoId,
+        fornecedor: data.emitenteNome || '—',
+        preco_custo: Number(item.vUnCom || 0),
+        quantidade: qtdItem,
+        data_entrada: (data.dataEmissao || new Date().toISOString()).split('T')[0],
+        nfe_chave: data.chaveAcesso,
+      });
+
+      processados++;
+    }
+
+    const nfePayload = {
+      chave_acesso: data.chaveAcesso,
+      numero: data.numero,
+      serie: data.serie,
+      emitente_cnpj: data.emitenteCnpj,
+      emitente_nome: data.emitenteNome,
+      destinatario_cnpj: data.destinatarioCnpj || null,
+      data_emissao: (data.dataEmissao || new Date().toISOString()).split('T')[0],
+      valor_total: data.valorTotal,
+      tipo: 'entrada',
+      status: 'processada',
+      xml_raw: opcoes.xmlRaw,
+      imported_by: opcoes.userId,
+    };
+
+    if (existing) {
+      await (supabase as any).from('nfe_importadas').update(nfePayload).eq('id', existing.id);
+    } else {
+      await (supabase as any).from('nfe_importadas').insert(nfePayload);
+    }
+
+    if (opcoes.lancarBoletos && data.valorTotal > 0) {
+      try {
+        const dups = opcoes.duplicatasCustom ?? extrairDuplicatasXmlNFe(opcoes.xmlRaw);
+        const qtdParcelas = opcoes.qtdBoletosCustom ?? (dups.length > 0 ? dups.length : 1);
+        const primeiroVenc = opcoes.primeiroVencimentoCustom ?? (dups[0]?.vencimento || addDaysIsoDate(todayIsoDate(), 30));
+        const usarDupsXml = dups.length > 0 && dups.length === qtdParcelas;
+
+        const novosBoletos: ContaPagarBoleto[] = usarDupsXml
+          ? dups.map((dup, idx) => ({
+              id:
+                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                  ? crypto.randomUUID()
+                  : `nfe-dup-${Date.now()}-${idx}`,
+              tipo: 'compra',
+              categoria: 'Mercadoria / Estoque',
+              fornecedor: data.emitenteNome || 'Fornecedor NF-e',
+              numero_nota: data.numero || '',
+              nfe_chave: data.chaveAcesso,
+              descricao: `NF-e Compra Nº ${data.numero} (Dup ${dup.numero})`,
+              parcela_numero: idx + 1,
+              parcela_total: dups.length,
+              valor: dup.valor,
+              data_vencimento: dup.vencimento,
+              data_pagamento: null,
+              status: dup.vencimento < todayIsoDate() ? 'vencido' : 'pendente',
+              linha_digitavel: '',
+              created_at: new Date().toISOString(),
+            }))
+          : gerarParcelasContaPagar({
+              tipo: 'compra',
+              categoria: 'Mercadoria / Estoque',
+              fornecedor: data.emitenteNome || 'Fornecedor NF-e',
+              numero_nota: data.numero || '',
+              nfe_chave: data.chaveAcesso,
+              descricao: `NF-e Compra Nº ${data.numero}`,
+              valorTotal: data.valorTotal,
+              parcelas: qtdParcelas,
+              primeiroVencimento: primeiroVenc,
+            });
+
+        const existentes = await carregarContasPagar();
+        const semMesmaChave = data.chaveAcesso
+          ? existentes.filter((c) => c.nfe_chave !== data.chaveAcesso)
+          : existentes;
+        await salvarContasPagar([...novosBoletos, ...semMesmaChave]);
+      } catch (finErr) {
+        console.warn('Falha não bloqueante ao lançar boletos no financeiro:', finErr);
+      }
+    }
+
+    return { status: 'imported', processados, data };
+  };
+
+  const salvarXmlBaixadoNoBanco = async (xmlRaw: string, userId?: string) => {
+    const data = parseNFeXML(xmlRaw);
+    const { data: existingList } = await (supabase as any)
+      .from('nfe_importadas')
+      .select('id, status')
+      .eq('chave_acesso', data.chaveAcesso)
+      .limit(1);
+    const existing = existingList?.[0];
+
+    const payload = {
+      chave_acesso: data.chaveAcesso,
+      numero: data.numero,
+      serie: data.serie,
+      emitente_cnpj: data.emitenteCnpj,
+      emitente_nome: data.emitenteNome,
+      destinatario_cnpj: data.destinatarioCnpj || null,
+      data_emissao: (data.dataEmissao || new Date().toISOString()).split('T')[0],
+      valor_total: data.valorTotal,
+      tipo: 'entrada',
+      status: existing?.status === 'processada' ? 'processada' : 'baixada',
+      xml_raw: xmlRaw,
+      imported_by: userId,
+    };
+
+    if (existing) {
+      await (supabase as any).from('nfe_importadas').update(payload).eq('id', existing.id);
+    } else {
+      await (supabase as any).from('nfe_importadas').insert(payload);
+    }
+    return data;
+  };
+
   const handleImport = async (forcarReprocessamento = false) => {
     if (!nfeData) return;
     setStatus('importing');
 
     try {
-      // 1. Verificar se a chave já existe em nfe_importadas
-      const { data: existingList } = await (supabase as any)
-        .from('nfe_importadas')
-        .select('id, status')
-        .eq('chave_acesso', nfeData.chaveAcesso)
-        .limit(1);
-      const existing = existingList?.[0];
-
-      if (existing && !forcarReprocessamento) {
-        // Verifica se a importação anterior realmente gerou lotes ou se algum item foi cadastrado agora
-        const { data: lotesExistentes } = await (supabase as any)
-          .from('lotes')
-          .select('id')
-          .eq('nfe_chave', nfeData.chaveAcesso)
-          .limit(1);
-
-        const jaCadastrouNoPreview = acoes.some(a => a?.jaCadastradoNesteLote);
-        if (lotesExistentes && lotesExistentes.length > 0 && !jaCadastrouNoPreview) {
-          setStatus('duplicate');
-          return;
-        }
-      }
-
-      // 2. Processar todos os itens da nota — criar itens novos automaticamente e somar ao estoque
-      let processados = 0;
       const markupConfig = Number(config?.markup_padrao || 50) || 50;
-
-      for (let idx = 0; idx < nfeData.itens.length; idx++) {
-        const item = nfeData.itens[idx];
-        const acao = acoes[idx];
-        const qtdItem = Math.max(1, Math.round(Number(item.qCom || 1)));
-        if (acao?.acao === 'ignorar') continue;
-
-        // Se o produto já foi criado/somado via modal durante este preview, já está no estoque!
-        if (acao?.jaCadastradoNesteLote) {
-          processados++;
-          continue;
-        }
-
-        let produtoId: string;
-        const codItem = (item.cProd || `PRD-${Date.now().toString().slice(-6)}-${idx + 1}`).trim();
-
-        // Verifica se já existe no catálogo (pelo produtoId identificado ou por código/nome)
-        let prodExistente: any = null;
-        if (acao?.produtoId) {
-          const { data: byId } = await (supabase as any)
-            .from('produtos')
-            .select('id, estoque_total')
-            .eq('id', acao.produtoId)
-            .limit(1);
-          prodExistente = byId?.[0] || null;
-        }
-        if (!prodExistente) {
-          prodExistente = await buscarProdutoExistente(codItem, item.xProd);
-        }
-
-        if (prodExistente) {
-          produtoId = prodExistente.id;
-          const estoquePrevio = Number(prodExistente.estoque_total || 0);
-          const novoEstoque = estoquePrevio + qtdItem;
-          const { error: updErr } = await (supabase as any)
-            .from('produtos')
-            .update({
-              estoque_total: novoEstoque,
-              icms_percentual: item.pICMS || 0,
-              ipi_percentual: item.pIPI || 0,
-              pis_percentual: item.pPIS || 0,
-              cofins_percentual: item.pCOFINS || 0,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', produtoId);
-          if (updErr) throw updErr;
-        } else {
-          // Cria automaticamente o item na entrada da NF-e e já soma a quantidade ao estoque!
-          const custoBase = Number(item.vUnCom || 0);
-          const totalImpostos = (item.pICMS || 0) + (item.pIPI || 0) + (item.pPIS || 0) + (item.pCOFINS || 0);
-          const precoVendaSugerido = custoBase > 0
-            ? Math.round(custoBase * (1 + totalImpostos / 100) * (1 + markupConfig / 100) * 100) / 100
-            : 0;
-
-          const { data: novoProd, error: insertErr } = await (supabase as any)
-            .from('produtos')
-            .insert({
-              codigo: codItem,
-              codigo_fabrica: codItem,
-              codigo_interno: '',
-              nome: (item.xProd || `Peça NF ${nfeData.numero}`).trim(),
-              ncm: item.ncm || '',
-              marca: (nfeData.emitenteNome && !nfeData.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? nfeData.emitenteNome : 'Geral').trim(),
-              aplicacao: 'A definir / Consultar compatibilidade',
-              categoria: 'Geral',
-              tipo_veiculo: 'Carro',
-              estoque_total: qtdItem,
-              estoque_minimo: 1,
-              preco_venda: precoVendaSugerido,
-              markup_percentual: markupConfig,
-              localizacao: 'Corredor A-Prateleira 01-G-01',
-              icms_percentual: item.pICMS || 0,
-              ipi_percentual: item.pIPI || 0,
-              pis_percentual: item.pPIS || 0,
-              cofins_percentual: item.pCOFINS || 0,
-            })
-            .select('id')
-            .single();
-
-          if (insertErr) throw insertErr;
-          produtoId = (novoProd as any).id;
-        }
-
-        // Registra o lote de entrada fiscal
-        await (supabase as any).from('lotes').insert({
-          produto_id: produtoId,
-          fornecedor: nfeData.emitenteNome || '—',
-          preco_custo: Number(item.vUnCom || 0),
-          quantidade: qtdItem,
-          data_entrada: (nfeData.dataEmissao || new Date().toISOString()).split('T')[0],
-          nfe_chave: nfeData.chaveAcesso,
-        });
-
-        processados++;
-      }
-
-      // 3. Registrar ou atualizar NF-e importada
       const { data: { user } } = await supabase.auth.getUser();
-      const nfePayload = {
-        chave_acesso: nfeData.chaveAcesso,
-        numero: nfeData.numero,
-        serie: nfeData.serie,
-        emitente_cnpj: nfeData.emitenteCnpj,
-        emitente_nome: nfeData.emitenteNome,
-        destinatario_cnpj: nfeData.destinatarioCnpj || null,
-        data_emissao: (nfeData.dataEmissao || new Date().toISOString()).split('T')[0],
-        valor_total: nfeData.valorTotal,
-        tipo: 'entrada',
-        status: 'processada',
-        xml_raw: xmlText,
-        imported_by: user?.id,
-      };
+      const res = await processarEntradaXmlNoEstoque({
+        xmlRaw: xmlText,
+        dadosParsed: nfeData,
+        acoesCustom: acoes,
+        duplicatasCustom: duplicatasXml,
+        qtdBoletosCustom: qtdBoletosNfe,
+        primeiroVencimentoCustom: primeiroVencimentoNfe,
+        lancarBoletos: lancarBoletosFinanceiro,
+        markupConfig,
+        userId: user?.id,
+        forcarReprocessamento,
+      });
 
-      if (existing) {
-        await (supabase as any).from('nfe_importadas').update(nfePayload).eq('id', existing.id);
-      } else {
-        await (supabase as any).from('nfe_importadas').insert(nfePayload);
+      if (res.status === 'duplicate') {
+        setStatus('duplicate');
+        return;
       }
 
-      if (lancarBoletosFinanceiro && nfeData.valorTotal > 0) {
-        try {
-          const usarDupsXml = duplicatasXml.length > 0 && duplicatasXml.length === qtdBoletosNfe;
-          const novosBoletos: ContaPagarBoleto[] = usarDupsXml
-            ? duplicatasXml.map((dup, idx) => ({
-                id:
-                  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                    ? crypto.randomUUID()
-                    : `nfe-dup-${Date.now()}-${idx}`,
-                tipo: 'compra',
-                categoria: 'Mercadoria / Estoque',
-                fornecedor: nfeData.emitenteNome || 'Fornecedor NF-e',
-                numero_nota: nfeData.numero || '',
-                nfe_chave: nfeData.chaveAcesso,
-                descricao: `NF-e Compra Nº ${nfeData.numero} (Dup ${dup.numero})`,
-                parcela_numero: idx + 1,
-                parcela_total: duplicatasXml.length,
-                valor: dup.valor,
-                data_vencimento: dup.vencimento,
-                data_pagamento: null,
-                status: dup.vencimento < todayIsoDate() ? 'vencido' : 'pendente',
-                linha_digitavel: '',
-                created_at: new Date().toISOString(),
-              }))
-            : gerarParcelasContaPagar({
-                tipo: 'compra',
-                categoria: 'Mercadoria / Estoque',
-                fornecedor: nfeData.emitenteNome || 'Fornecedor NF-e',
-                numero_nota: nfeData.numero || '',
-                nfe_chave: nfeData.chaveAcesso,
-                descricao: `NF-e Compra Nº ${nfeData.numero}`,
-                valorTotal: nfeData.valorTotal,
-                parcelas: qtdBoletosNfe,
-                primeiroVencimento: primeiroVencimentoNfe,
-              });
-
-          const existentes = await carregarContasPagar();
-          const semMesmaChave = nfeData.chaveAcesso
-            ? existentes.filter((c) => c.nfe_chave !== nfeData.chaveAcesso)
-            : existentes;
-          await salvarContasPagar([...novosBoletos, ...semMesmaChave]);
-          queryClient.invalidateQueries({ queryKey: ['financeiro-contas-pagar'] });
-        } catch (finErr) {
-          console.warn('Falha não bloqueante ao lançar boletos no financeiro:', finErr);
-        }
-      }
-
-      // Invalida cache de produtos no React Query para aparecer imediatamente em /produtos e no balcão!
+      queryClient.invalidateQueries({ queryKey: ['financeiro-contas-pagar'] });
       queryClient.invalidateQueries({ queryKey: ['produtos'] });
       queryClient.invalidateQueries({ queryKey: ['produtos-search'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-produtos'] });
       queryClient.invalidateQueries({ queryKey: ['lotes'] });
       queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
 
-      setImportedCount(processados);
+      setImportedCount(res.processados);
       setStatus('done');
       toast({
         title: 'Entrada no estoque concluída!',
-        description: `${processados} item(ns) criado(s)/somado(s) ao estoque com sucesso.`,
+        description: `${res.processados} item(ns) criado(s)/somado(s) ao estoque com sucesso.`,
       });
     } catch (err: any) {
       toast({ title: 'Erro ao importar', description: err.message, variant: 'destructive' });
       setStatus('error');
+    }
+  };
+
+  const dispararDownloadArquivoXml = (xmlStr: string, numero: string, chave: string) => {
+    const blob = new Blob([xmlStr], { type: 'application/xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `NFe-${numero || 'nota'}-${(chave || '').slice(-8)}.xml`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const listaDFeFiltrada = useMemo(() => {
+    const q = filtroDFe.trim().toLowerCase();
+    return listaDFe.filter((n) => {
+      if (filtroStatusDFe === 'pendentes' && n.importadaNoEstoque) return false;
+      if (filtroStatusDFe === 'importadas' && !n.importadaNoEstoque) return false;
+      if (!q) return true;
+      return (
+        (n.numero || '').toLowerCase().includes(q) ||
+        (n.emitenteNome || '').toLowerCase().includes(q) ||
+        (n.emitenteCnpj || '').toLowerCase().includes(q) ||
+        (n.chaveAcesso || '').toLowerCase().includes(q)
+      );
+    });
+  }, [listaDFe, filtroDFe, filtroStatusDFe]);
+
+  const toggleSelecionadaDFe = (chave: string) => {
+    setSelecionadasDFe(prev => {
+      const next = new Set(prev);
+      if (next.has(chave)) next.delete(chave);
+      else next.add(chave);
+      return next;
+    });
+  };
+
+  const selecionarTodasVisiveisDFe = () => {
+    const todasVisiveisMarcadas =
+      listaDFeFiltrada.length > 0 && listaDFeFiltrada.every(n => selecionadasDFe.has(n.chaveAcesso));
+    setSelecionadasDFe(prev => {
+      const next = new Set(prev);
+      if (todasVisiveisMarcadas) {
+        listaDFeFiltrada.forEach(n => next.delete(n.chaveAcesso));
+      } else {
+        listaDFeFiltrada.forEach(n => next.add(n.chaveAcesso));
+      }
+      return next;
+    });
+  };
+
+  const selecionarPendentesDFe = () => {
+    const pendentes = listaDFeFiltrada.filter(n => !n.importadaNoEstoque && n.status !== 'cancelada');
+    setSelecionadasDFe(new Set(pendentes.map(n => n.chaveAcesso)));
+  };
+
+  const valorTotalSelecionadasDFe = useMemo(() => {
+    return listaDFe
+      .filter(n => selecionadasDFe.has(n.chaveAcesso))
+      .reduce((acc, n) => acc + Number(n.valorTotal || 0), 0);
+  }, [listaDFe, selecionadasDFe]);
+
+  const executarBaixaLote = async (modo: 'baixar' | 'importar' | 'download') => {
+    const chaves = Array.from(selecionadasDFe);
+    if (chaves.length === 0) return;
+
+    setResumoLote(null);
+    setProcessandoLote({ acao: modo, atual: 0, total: chaves.length });
+
+    try {
+      const lote = await baixarXmlSefazEmLote({
+        chaves,
+        cnpjDestinatario: cnpjEmpresa,
+        ufEmitente: ufEmpresa,
+        tokenFocus,
+        ambiente: ambienteSefaz,
+        manifestarCiencia: manifestarCienciaLote,
+        xmlsEmMemoria,
+        onProgress: (atual, total, chaveAtual) => {
+          setProcessandoLote({ acao: modo, atual, total, chaveAtual });
+        },
+      });
+
+      const novosXmls: Record<string, string> = {};
+      const erros: Array<{ chave: string; numero?: string; motivo: string }> = [];
+      let sucesso = 0;
+      let jaImportadas = 0;
+
+      const { data: { user } } = await supabase.auth.getUser();
+      const markupConfig = Number(config?.markup_padrao || 50) || 50;
+
+      for (const itemRes of lote.resultados) {
+        const notaMeta = listaDFe.find(n => n.chaveAcesso === itemRes.chaveAcesso);
+        if (!itemRes.ok || !itemRes.xmlText) {
+          erros.push({
+            chave: itemRes.chaveAcesso,
+            numero: notaMeta?.numero,
+            motivo: itemRes.erro || 'XML indisponível na SEFAZ',
+          });
+          continue;
+        }
+
+        novosXmls[itemRes.chaveAcesso] = itemRes.xmlText;
+
+        try {
+          if (modo === 'baixar') {
+            await salvarXmlBaixadoNoBanco(itemRes.xmlText, user?.id);
+            sucesso++;
+          } else if (modo === 'importar') {
+            const entRes = await processarEntradaXmlNoEstoque({
+              xmlRaw: itemRes.xmlText,
+              lancarBoletos: lancarBoletosLote,
+              markupConfig,
+              userId: user?.id,
+              forcarReprocessamento: false,
+            });
+            if (entRes.status === 'duplicate') {
+              jaImportadas++;
+            } else {
+              sucesso++;
+            }
+          } else {
+            const parsed = parseNFeXML(itemRes.xmlText);
+            dispararDownloadArquivoXml(itemRes.xmlText, parsed.numero, itemRes.chaveAcesso);
+            await salvarXmlBaixadoNoBanco(itemRes.xmlText, user?.id);
+            sucesso++;
+          }
+        } catch (errProc: any) {
+          erros.push({
+            chave: itemRes.chaveAcesso,
+            numero: notaMeta?.numero,
+            motivo: errProc?.message || 'Erro ao processar XML',
+          });
+        }
+      }
+
+      if (Object.keys(novosXmls).length > 0) {
+        setXmlsEmMemoria(prev => ({ ...prev, ...novosXmls }));
+        setListaDFe(prev =>
+          prev.map(n => {
+            const xmlNovo = novosXmls[n.chaveAcesso];
+            if (!xmlNovo) return n;
+            const deuErro = erros.some(e => e.chave === n.chaveAcesso);
+            return {
+              ...n,
+              temXmlLocal: true,
+              temXmlCompleto: true,
+              xmlRaw: xmlNovo,
+              importadaNoEstoque: modo === 'importar' && !deuErro ? true : n.importadaNoEstoque,
+              tipoDocumento: 'procNFe',
+            };
+          })
+        );
+      }
+
+      queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
+      if (modo === 'importar') {
+        queryClient.invalidateQueries({ queryKey: ['produtos'] });
+        queryClient.invalidateQueries({ queryKey: ['produtos-search'] });
+        queryClient.invalidateQueries({ queryKey: ['dashboard-produtos'] });
+        queryClient.invalidateQueries({ queryKey: ['lotes'] });
+        queryClient.invalidateQueries({ queryKey: ['financeiro-contas-pagar'] });
+      }
+
+      const acaoLabel =
+        modo === 'baixar'
+          ? 'Download de XMLs em Lote'
+          : modo === 'importar'
+            ? 'Baixa + Entrada no Estoque em Lote'
+            : 'Exportação de Arquivos .XML em Lote';
+
+      setResumoLote({
+        acao: acaoLabel,
+        total: chaves.length,
+        sucesso,
+        jaImportadas,
+        erros,
+      });
+
+      toast({
+        title: `${acaoLabel} concluído`,
+        description: `${sucesso} processada(s)${jaImportadas > 0 ? `, ${jaImportadas} já importada(s)` : ''}${erros.length > 0 ? `, ${erros.length} com erro` : ''}.`,
+        variant: erros.length > 0 && sucesso === 0 ? 'destructive' : 'default',
+      });
+    } catch (err: any) {
+      toast({ title: 'Falha na operação em lote', description: err.message, variant: 'destructive' });
+    } finally {
+      setProcessandoLote(null);
     }
   };
 
@@ -1126,39 +1452,277 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
             </div>
           )}
 
-          {/* MÉTODO 2: Notas Emitidas Contra o CNPJ (DFe) */}
+          {/* MÉTODO 2: Notas Emitidas Contra o CNPJ (DFe) + Baixa por Lote */}
           {metodo === 'dfe_cnpj' && (
-            <div className="rounded-xl border bg-card p-6 shadow-sm space-y-4 animate-fade-in">
-              <div className="flex items-center justify-between border-b pb-3">
-                <div className="flex items-center gap-2">
-                  <DownloadCloud size={18} className="text-primary" />
-                  <div>
-                    <h2 className="font-semibold text-sm">DF-e: Notas Emitidas por Fornecedores Contra o CNPJ</h2>
-                    <p className="text-xs text-muted-foreground">Distribuição automática de documentos fiscais eletrônicos</p>
+            <div className="rounded-xl border bg-card p-5 sm:p-6 shadow-sm space-y-4 animate-fade-in">
+              {/* Cabeçalho e Controles NSU / SEFAZ */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b pb-4">
+                <div className="flex items-start gap-2.5">
+                  <DownloadCloud size={20} className="text-primary mt-0.5 shrink-0" />
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-semibold text-sm">DF-e: Notas Emitidas por Fornecedores Contra o CNPJ</h2>
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold',
+                          metaDFe?.ponteLocalDisponivel
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'h-1.5 w-1.5 rounded-full',
+                            metaDFe?.ponteLocalDisponivel ? 'bg-emerald-500' : 'bg-amber-500'
+                          )}
+                        />
+                        {metaDFe?.ponteLocalDisponivel ? 'Ponte Local A1 HTTP/1.1 Online' : 'Ponte Local Offline'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Selecione várias notas na lista abaixo para baixar os XMLs ou dar entrada no estoque em lote.
+                      {metaDFe && (
+                        <span className="ml-2 font-mono text-[11px] text-foreground/80">
+                          · NSU {metaDFe.ultNSU}/{metaDFe.maxNSU}
+                          {metaDFe.ultimaSync &&
+                            ` · Sync ${new Date(metaDFe.ultimaSync).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
+                        </span>
+                      )}
+                    </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={carregarNotasDFe}
-                  disabled={carregandoDFe}
-                  className="px-3 py-1.5 rounded-lg border text-xs font-semibold hover:bg-muted transition-colors flex items-center gap-1.5"
-                >
-                  <RefreshCw size={13} className={cn(carregandoDFe && "animate-spin")} />
-                  Atualizar Lista
-                </button>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => carregarNotasDFe({ forcarSefaz: true })}
+                    disabled={carregandoDFe || Boolean(processandoLote)}
+                    className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                  >
+                    <RefreshCw size={13} className={cn(carregandoDFe && 'animate-spin')} />
+                    {carregandoDFe ? 'Consultando SEFAZ…' : 'Consultar SEFAZ'}
+                  </button>
+
+                  {metaDFe?.temMaisPaginas && (
+                    <button
+                      type="button"
+                      onClick={() => carregarNotasDFe({ forcarSefaz: true, ultNSU: metaDFe.ultNSU })}
+                      disabled={carregandoDFe || Boolean(processandoLote)}
+                      className="px-3 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Layers size={13} /> Próximo Lote NSU
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => carregarNotasDFe({ forcarSefaz: true, reiniciarNsu: true })}
+                    disabled={carregandoDFe || Boolean(processandoLote)}
+                    title="Consulta desde NSU 000000000000000 (últimos 90 dias disponíveis na SEFAZ)"
+                    className="px-3 py-1.5 rounded-lg border text-xs font-semibold hover:bg-muted transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <History size={13} /> Reconsultar do Início
+                  </button>
+                </div>
               </div>
+
+              {/* Aviso/Status da última consulta SEFAZ */}
+              {metaDFe?.aviso && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-600" />
+                  <span>{metaDFe.aviso}</span>
+                </div>
+              )}
+
+              {/* Filtros & Atalhos de Seleção */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                <div className="relative flex-1">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={filtroDFe}
+                    onChange={e => setFiltroDFe(e.target.value)}
+                    placeholder="Filtrar por nº, fornecedor, CNPJ ou chave…"
+                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {([
+                    { id: 'todas', label: `Todas (${listaDFe.length})` },
+                    { id: 'pendentes', label: `Pendentes (${listaDFe.filter(n => !n.importadaNoEstoque).length})` },
+                    { id: 'importadas', label: `Importadas (${listaDFe.filter(n => n.importadaNoEstoque).length})` },
+                  ] as const).map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFiltroStatusDFe(f.id)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-md font-semibold transition-colors',
+                        filtroStatusDFe === f.id
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-muted/60 text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+
+                  {listaDFeFiltrada.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={selecionarPendentesDFe}
+                        className="px-2.5 py-1 rounded-md border text-xs font-semibold hover:bg-muted transition-colors"
+                      >
+                        Selecionar Pendentes
+                      </button>
+                      {selecionadasDFe.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelecionadasDFe(new Set())}
+                          className="px-2.5 py-1 rounded-md border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                        >
+                          Limpar ({selecionadasDFe.size})
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Barra de Ações em Lote */}
+              {selecionadasDFe.size > 0 && (
+                <div className="rounded-xl border border-primary/40 bg-primary/5 p-4 space-y-3 animate-fade-in">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="text-xs sm:text-sm font-bold text-foreground">
+                        {selecionadasDFe.size} nota(s) selecionada(s) · Valor Total:{' '}
+                        <span className="text-primary">
+                          {valorTotalSelecionadasDFe.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                        </span>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
+                        <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={manifestarCienciaLote}
+                            onChange={e => setManifestarCienciaLote(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded accent-primary"
+                          />
+                          <span>Manifestar Ciência da Operação (210210) se necessário</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={lancarBoletosLote}
+                            onChange={e => setLancarBoletosLote(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded accent-primary"
+                          />
+                          <span>Lançar boletos no Financeiro ao dar entrada</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(processandoLote)}
+                        onClick={() => executarBaixaLote('baixar')}
+                        className="px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <DownloadCloud size={14} /> Baixar XMLs em Lote
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(processandoLote)}
+                        onClick={() => executarBaixaLote('download')}
+                        className="px-3 py-1.5 rounded-lg border bg-background hover:bg-muted text-xs font-semibold transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <Download size={14} /> Salvar Arquivos .XML
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(processandoLote)}
+                        onClick={() => executarBaixaLote('importar')}
+                        className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                      >
+                        <Package size={14} /> Baixar + Dar Entrada em Lote
+                      </button>
+                    </div>
+                  </div>
+
+                  {processandoLote && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="flex items-center gap-1.5 font-semibold text-primary">
+                          <Loader2 size={13} className="animate-spin" />
+                          Processando lote: {processandoLote.atual} de {processandoLote.total}…
+                        </span>
+                        {processandoLote.chaveAtual && (
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            Chave …{processandoLote.chaveAtual.slice(-12)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full bg-primary transition-all duration-300"
+                          style={{
+                            width: `${Math.min(100, Math.round((processandoLote.atual / Math.max(1, processandoLote.total)) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Resumo da Última Operação em Lote */}
+              {resumoLote && (
+                <div className="rounded-xl border bg-muted/30 p-3.5 text-xs space-y-2 animate-fade-in">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-foreground flex items-center gap-1.5">
+                      <CheckCircle2 size={15} className="text-emerald-600" />
+                      {resumoLote.acao}: {resumoLote.sucesso} concluída(s) de {resumoLote.total}
+                      {resumoLote.jaImportadas > 0 && ` · ${resumoLote.jaImportadas} já importada(s)`}
+                      {resumoLote.erros.length > 0 && ` · ${resumoLote.erros.length} falha(s)`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setResumoLote(null)}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  {resumoLote.erros.length > 0 && (
+                    <div className="space-y-1 max-h-32 overflow-y-auto pt-1 border-t">
+                      {resumoLote.erros.map((err, i) => (
+                        <p key={`${err.chave}-${i}`} className="text-[11px] text-destructive">
+                          • NF {err.numero || err.chave.slice(-8)}: {err.motivo}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {carregandoDFe ? (
                 <div className="py-12 text-center text-muted-foreground">
                   <Loader2 size={24} className="animate-spin mx-auto mb-2 text-primary" />
-                  <p className="text-sm">Consultando notas na SEFAZ…</p>
+                  <p className="text-sm">Consultando notas na SEFAZ (Ambiente Nacional HTTP/1.1)…</p>
                 </div>
-              ) : listaDFe.length === 0 ? (
+              ) : listaDFeFiltrada.length === 0 ? (
                 <div className="py-12 text-center text-muted-foreground space-y-2">
                   <CheckCircle2 size={32} className="mx-auto text-emerald-500/60" />
-                  <p className="font-semibold text-foreground text-sm">Nenhuma nota pendente encontrada</p>
+                  <p className="font-semibold text-foreground text-sm">
+                    {listaDFe.length === 0
+                      ? 'Nenhuma nota encontrada nesta consulta'
+                      : 'Nenhuma nota corresponde aos filtros selecionados'}
+                  </p>
                   <p className="text-xs max-w-md mx-auto">
-                    Você pode colar a Chave de Acesso diretamente na aba <strong>"Baixar por Chave de Acesso"</strong> para buscar qualquer nota emitida contra a empresa.
+                    Clique em <strong>"Consultar SEFAZ"</strong> (ou <strong>"Reconsultar do Início"</strong>) para sincronizar com o Ambiente Nacional, ou use a aba <strong>"Baixar por Chave de Acesso"</strong>.
                   </p>
                 </div>
               ) : (
@@ -1166,40 +1730,130 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                   <table className="data-table">
                     <thead>
                       <tr>
+                        <th className="w-9">
+                          <input
+                            type="checkbox"
+                            aria-label="Selecionar todas as notas visíveis"
+                            checked={
+                              listaDFeFiltrada.length > 0 &&
+                              listaDFeFiltrada.every(n => selecionadasDFe.has(n.chaveAcesso))
+                            }
+                            onChange={selecionarTodasVisiveisDFe}
+                            className="h-4 w-4 rounded accent-primary cursor-pointer"
+                          />
+                        </th>
                         <th>Nº / Série</th>
                         <th>Emitente (Fornecedor)</th>
                         <th>Data</th>
                         <th>Valor Total</th>
-                        <th className="text-right">Ação</th>
+                        <th>Situação</th>
+                        <th className="text-right">Ações</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {listaDFe.map(n => (
-                        <tr key={n.chaveAcesso}>
-                          <td className="font-mono text-xs font-semibold">
-                            {n.numero}-{n.serie}
-                          </td>
-                          <td>
-                            <p className="font-medium text-xs">{n.emitenteNome}</p>
-                            <p className="text-[10px] text-muted-foreground font-mono">{formatarCnpj(n.emitenteCnpj)}</p>
-                          </td>
-                          <td className="text-xs text-muted-foreground">
-                            {new Date(n.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR')}
-                          </td>
-                          <td className="text-xs font-semibold">
-                            {n.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                          </td>
-                          <td className="text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleBaixarPorChave(n.chaveAcesso)}
-                              className="px-3 py-1 rounded-md text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 transition-all shadow-sm"
-                            >
-                              Baixar e Dar Entrada
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {listaDFeFiltrada.map(n => {
+                        const selecionada = selecionadasDFe.has(n.chaveAcesso);
+                        const temXml = Boolean(n.temXmlCompleto || n.temXmlLocal || xmlsEmMemoria[n.chaveAcesso]);
+                        return (
+                          <tr
+                            key={n.chaveAcesso}
+                            className={cn(
+                              'transition-colors',
+                              selecionada && 'bg-primary/5'
+                            )}
+                          >
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Selecionar NF ${n.numero}`}
+                                checked={selecionada}
+                                onChange={() => toggleSelecionadaDFe(n.chaveAcesso)}
+                                className="h-4 w-4 rounded accent-primary cursor-pointer"
+                              />
+                            </td>
+                            <td className="font-mono text-xs font-semibold">
+                              <div>{n.numero}-{n.serie}</div>
+                              {n.nsu && (
+                                <span className="text-[10px] font-normal text-muted-foreground">
+                                  NSU {parseInt(n.nsu, 10) || n.nsu}
+                                </span>
+                              )}
+                            </td>
+                            <td>
+                              <p className="font-medium text-xs">{n.emitenteNome}</p>
+                              <p className="text-[10px] text-muted-foreground font-mono">
+                                {formatarCnpj(n.emitenteCnpj)} · …{n.chaveAcesso.slice(-8)}
+                              </p>
+                            </td>
+                            <td className="text-xs text-muted-foreground">
+                              {new Date(n.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR')}
+                            </td>
+                            <td className="text-xs font-semibold">
+                              {n.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                            </td>
+                            <td>
+                              {n.status === 'cancelada' ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-destructive/15 text-destructive">
+                                  Cancelada
+                                </span>
+                              ) : n.importadaNoEstoque ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                                  <CheckCircle2 size={10} /> Importada
+                                </span>
+                              ) : temXml ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300">
+                                  XML Pronto
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                  Resumo SEFAZ
+                                </span>
+                              )}
+                            </td>
+                            <td className="text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {temXml && (
+                                  <button
+                                    type="button"
+                                    title="Baixar arquivo .XML"
+                                    onClick={async () => {
+                                      const xmlMem = xmlsEmMemoria[n.chaveAcesso] || n.xmlRaw;
+                                      if (xmlMem) {
+                                        dispararDownloadArquivoXml(xmlMem, n.numero, n.chaveAcesso);
+                                      } else {
+                                        try {
+                                          const res = await baixarXmlSefazPorChave({
+                                            chaveAcesso: n.chaveAcesso,
+                                            cnpjDestinatario: cnpjEmpresa,
+                                            ufEmitente: ufEmpresa,
+                                            tokenFocus,
+                                            ambiente: ambienteSefaz,
+                                          });
+                                          setXmlsEmMemoria(prev => ({ ...prev, [n.chaveAcesso]: res.xmlText }));
+                                          dispararDownloadArquivoXml(res.xmlText, n.numero, n.chaveAcesso);
+                                        } catch (err: any) {
+                                          toast({ title: 'Erro ao baixar XML', description: err.message, variant: 'destructive' });
+                                        }
+                                      }
+                                    }}
+                                    className="p-1.5 rounded-md border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                                  >
+                                    <Download size={13} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={Boolean(processandoLote) || baixandoSefaz}
+                                  onClick={() => handleBaixarPorChave(n.chaveAcesso)}
+                                  className="px-3 py-1 rounded-md text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 transition-all shadow-sm disabled:opacity-50"
+                                >
+                                  {temXml ? 'Conferir e Dar Entrada' : 'Baixar e Conferir'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

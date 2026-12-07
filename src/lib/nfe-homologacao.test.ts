@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  calcularDvChave,
   gerarChaveAcesso,
   gerarQrCodeNfce,
   gerarXmlNFe,
@@ -7,6 +8,7 @@ import {
   cancelarDocumentoFiscal,
   NFeVendaData,
 } from '@/services/nfeService';
+import { decodificarChaveAcesso } from '@/services/sefazDownloadService';
 
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
@@ -156,5 +158,18 @@ describe('Cupom Fiscal (NFC-e Modelo 65) em Homologação', () => {
     expect(cancelada.status).toBe('cancelada');
     expect(cancelada.protocoloCancelamento).toBeTruthy();
     expect(cancelada.motivoCancelamento).toContain('Erro no preenchimento');
+  });
+
+  it('calcula dígito verificador Módulo 11 corretamente quando resto = 10 (DV = 1) e resto = 0/1 (DV = 0)', () => {
+    // Chave real em homologação cujo módulo 11 resulta em resto = 10 -> DV deve ser 1 (não 0)
+    expect(calcularDvChave('5026126451401300016155001000000973162320988')).toBe(1);
+    const decResto10 = decodificarChaveAcesso('50261264514013000161550010000009731623209881');
+    expect(decResto10.valida).toBe(true);
+    expect(decResto10.digitoVerificador).toBe(1);
+
+    // Resto = 0 (último dígito reduzido em 5 * peso 2 = -10) -> DV = 0
+    expect(calcularDvChave('5026126451401300016155001000000973162320983')).toBe(0);
+    // Resto = 1 (último dígito aumentado em 1 * peso 2 = +2 -> 12 mod 11 = 1) -> DV = 0
+    expect(calcularDvChave('5026126451401300016155001000000973162320989')).toBe(0);
   });
 });

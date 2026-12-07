@@ -100,8 +100,7 @@ export function calcularDvChave(chave43: string): number {
   }
 
   const resto = soma % 11;
-  const dv = 11 - resto;
-  return dv === 0 || dv === 1 || dv >= 10 ? 0 : dv;
+  return resto === 0 || resto === 1 ? 0 : 11 - resto;
 }
 
 // Gera a chave oficial de 44 dígitos da SEFAZ (Modelo 55 NF-e ou 65 NFC-e)

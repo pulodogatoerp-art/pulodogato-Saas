@@ -1,6 +1,11 @@
 import { supabase } from '@/integrations/supabase/client';
 import { calcularDvChave } from './nfeService';
 
+const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8765';
+const BRIDGE_URL_STORAGE_KEY = 'pulodogato_especialista_bridge_url';
+const SUPABASE_URL_FALLBACK = 'https://kxloxvlguxvvqckiahur.supabase.co';
+const SUPABASE_KEY_FALLBACK = 'sb_publishable_Ml4kZ3wdccfCZ_TAiu1tzg__-mgizb7';
+
 export interface ChaveDecodificada {
   valida: boolean;
   motivoInvalido?: string;
@@ -30,7 +35,41 @@ export interface NotaRecebidaDFe {
   valorTotal: number;
   status: 'autorizada' | 'cancelada' | 'pendente';
   temXmlLocal: boolean;
+  temXmlCompleto?: boolean;
+  xmlRaw?: string;
+  importadaNoEstoque?: boolean;
+  tipoDocumento?: 'procNFe' | 'resNFe' | 'local';
   nsu?: string;
+}
+
+export interface ResultadoConsultaDFe {
+  notas: NotaRecebidaDFe[];
+  origem: 'sefaz_local' | 'sefaz_edge' | 'focus_api' | 'cache_local';
+  cStat?: string;
+  xMotivo?: string;
+  aviso?: string;
+  ultNSU: string;
+  maxNSU: string;
+  temMaisPaginas: boolean;
+  ultimaSync?: string;
+  ponteLocalDisponivel: boolean;
+}
+
+export interface ResultadoBaixaLoteItem {
+  chaveAcesso: string;
+  ok: boolean;
+  xmlText?: string;
+  origem?: 'sefaz_dfe' | 'banco_local' | 'memoria' | 'focus_api';
+  cStat?: string;
+  manifestada?: boolean;
+  erro?: string;
+}
+
+export interface ResultadoBaixaLote {
+  total: number;
+  baixados: number;
+  erros: number;
+  resultados: ResultadoBaixaLoteItem[];
 }
 
 const UF_CODIGOS: Record<string, string> = {
@@ -39,6 +78,58 @@ const UF_CODIGOS: Record<string, string> = {
   '28': 'SE', '29': 'BA', '31': 'MG', '32': 'ES', '33': 'RJ', '35': 'SP', '41': 'PR',
   '42': 'SC', '43': 'RS', '50': 'MS', '51': 'MT', '52': 'GO', '53': 'DF',
 };
+
+export function getPonteLocalUrl(): string {
+  if (typeof window === 'undefined') return DEFAULT_BRIDGE_URL;
+  try {
+    return (window.localStorage.getItem(BRIDGE_URL_STORAGE_KEY) || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
+  } catch {
+    return DEFAULT_BRIDGE_URL;
+  }
+}
+
+export async function verificarPonteSefazLocal(): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const res = await fetch(`${getPonteLocalUrl()}/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.ok && data?.sefaz_dfe_available);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getSupabaseBridgeConfig() {
+  const supabaseUrl =
+    import.meta.env?.VITE_SUPABASE_URL ||
+    import.meta.env?.NEXT_PUBLIC_SUPABASE_URL ||
+    SUPABASE_URL_FALLBACK;
+  const supabaseKey =
+    import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    import.meta.env?.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    SUPABASE_KEY_FALLBACK;
+
+  let accessToken = '';
+  try {
+    const { data } = await supabase.auth.getSession();
+    accessToken = data?.session?.access_token || '';
+  } catch {
+    accessToken = '';
+  }
+
+  return {
+    supabase_url: supabaseUrl,
+    supabase_key: supabaseKey,
+    supabase_access_token: accessToken,
+  };
+}
 
 // Formata chave em 11 grupos de 4 dígitos
 export function formatarChave44(chave: string): string {
@@ -106,8 +197,10 @@ export function decodificarChaveAcesso(chaveRaw: string): ChaveDecodificada {
 export async function baixarXmlSefazPorChave(params: {
   chaveAcesso: string;
   cnpjDestinatario: string;
+  ufEmitente?: string;
   tokenFocus?: string;
   ambiente?: 'homologacao' | 'producao';
+  manifestarCiencia?: boolean;
 }): Promise<{ xmlText: string; origem: 'focus_api' | 'sefaz_dfe' | 'banco_local' }> {
   const chaveLimpa = params.chaveAcesso.replace(/\D/g, '');
   if (chaveLimpa.length !== 44) {
@@ -119,8 +212,7 @@ export async function baixarXmlSefazPorChave(params: {
     throw new Error(dec.motivoInvalido);
   }
 
-  // 1. Verificar se o XML real já foi importado anteriormente no banco local
-  // (Ignora XMLs sintéticos antigos marcados com SEFAZ_DFe_Distribuicao_v4.00)
+  // 1. Verificar se o XML real já foi salvo anteriormente no banco local
   try {
     const { data: notaExistente } = await (supabase as any)
       .from('nfe_importadas')
@@ -139,7 +231,36 @@ export async function baixarXmlSefazPorChave(params: {
     console.warn('Consulta no banco local aviso:', err);
   }
 
-  // 2. Consulta direta na SEFAZ via Edge Function `sefaz-dfe` (usa Certificado Digital A1 ou Token Focus NFe)
+  // 2. Tenta primeiro via Ponte Local Python HTTP/1.1 mTLS (evita bloqueio HTTP/2 da SEFAZ na nuvem)
+  let erroPonteLocal = '';
+  try {
+    if (await verificarPonteSefazLocal()) {
+      const bridgeConfig = await getSupabaseBridgeConfig();
+      const resBridge = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/baixar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chaveAcesso: chaveLimpa,
+          cnpjDestinatario: params.cnpjDestinatario,
+          ufEmitente: params.ufEmitente,
+          ambiente: 'producao',
+          manifestarCiencia: params.manifestarCiencia ?? true,
+          config: bridgeConfig,
+        }),
+      });
+      const bodyBridge = await resBridge.json().catch(() => null);
+      if (resBridge.ok && bodyBridge?.ok && bodyBridge?.xmlText?.includes('<infNFe')) {
+        return { xmlText: bodyBridge.xmlText, origem: 'sefaz_dfe' };
+      }
+      if (bodyBridge?.erro) {
+        erroPonteLocal = bodyBridge.erro;
+      }
+    }
+  } catch (errBridge: any) {
+    erroPonteLocal = errBridge?.message || '';
+  }
+
+  // 3. Fallback: Edge Function `sefaz-dfe`
   try {
     const { data: fnData, error: fnErr } = await supabase.functions.invoke('sefaz-dfe', {
       body: {
@@ -147,7 +268,6 @@ export async function baixarXmlSefazPorChave(params: {
         chaveAcesso: chaveLimpa,
         cnpjDestinatario: params.cnpjDestinatario,
         tokenFocus: params.tokenFocus?.trim() || undefined,
-        // NF-es reais emitidas por fornecedores contra o CNPJ estão no ambiente de Produção da SEFAZ
         ambiente: 'producao',
       },
     });
@@ -167,29 +287,28 @@ export async function baixarXmlSefazPorChave(params: {
       throw new Error(fnErr.message);
     }
   } catch (edgeErr: any) {
-    // Se não houver token Focus, propaga o erro real da SEFAZ/A1 em vez de gerar dados falsos
     if (!params.tokenFocus || !params.tokenFocus.trim()) {
       throw new Error(
-        edgeErr?.message ||
-          `Chave decodificada (NF nº ${dec.numero} · Série ${dec.serie} · CNPJ ${dec.cnpjEmitente}), mas não foi possível baixar o XML da SEFAZ. Verifique a senha do Certificado A1 em Configuração Fiscal.`
+        erroPonteLocal ||
+          edgeErr?.message ||
+          `Chave decodificada (NF nº ${dec.numero} · Série ${dec.serie} · CNPJ ${dec.cnpjEmitente}), mas não foi possível baixar o XML da SEFAZ.`
       );
     }
   }
 
-  // 3. Fallback: se houver token Focus NFe e a Edge Function falhou, tenta Focus direta
+  // 4. Fallback: Focus NFe direta
   if (params.tokenFocus && params.tokenFocus.trim()) {
-
     try {
-      const endpointPrefix = params.ambiente === 'producao'
-        ? 'https://api.focusnfe.com.br/v2'
-        : 'https://homologacao.focusnfe.com.br/v2';
+      const endpointPrefix =
+        params.ambiente === 'homologacao'
+          ? 'https://homologacao.focusnfe.com.br/v2'
+          : 'https://api.focusnfe.com.br/v2';
 
-      // Endpoint oficial de NF-es recebidas contra o CNPJ (DF-e)
       const resRecebida = await fetch(`${endpointPrefix}/nfes_recebidas/${chaveLimpa}.xml`, {
         method: 'GET',
         headers: {
-          'Authorization': `Basic ${btoa(`${params.tokenFocus.trim()}:`)}`,
-          'Accept': 'application/xml, text/xml',
+          Authorization: `Basic ${btoa(`${params.tokenFocus.trim()}:`)}`,
+          Accept: 'application/xml, text/xml',
         },
       });
 
@@ -200,12 +319,11 @@ export async function baixarXmlSefazPorChave(params: {
         }
       }
 
-      // Fallback: nota emitida na própria conta Focus NFe
       const resEmitida = await fetch(`${endpointPrefix}/nfe/${chaveLimpa}?completa=1`, {
         method: 'GET',
         headers: {
-          'Authorization': `Basic ${btoa(`${params.tokenFocus.trim()}:`)}`,
-          'Accept': 'application/json, application/xml',
+          Authorization: `Basic ${btoa(`${params.tokenFocus.trim()}:`)}`,
+          Accept: 'application/json, application/xml',
         },
       });
 
@@ -238,59 +356,233 @@ export async function baixarXmlSefazPorChave(params: {
     );
   }
 
-  // Nunca gera itens falsos (ex.: R$ 150,00) quando não há conexão SEFAZ configurada
   throw new Error(
-    `Chave decodificada (NF nº ${dec.numero} · Série ${dec.serie} · CNPJ ${dec.cnpjEmitente}), porém o navegador não consegue baixar os itens e valores direto da SEFAZ sem o Token da API Fiscal (Focus NFe) configurado em Configuração Fiscal. Configure o Token ou importe usando "Upload de Arquivo XML".`
+    erroPonteLocal ||
+      `Chave decodificada (NF nº ${dec.numero} · Série ${dec.serie} · CNPJ ${dec.cnpjEmitente}), porém não foi possível baixar o XML direto da SEFAZ.`
   );
 }
 
-// Lista notas fiscais emitidas contra o CNPJ da empresa
-export async function listarNotasEmitidasContraCnpj(params: {
+function mergeNotasDFe(base: NotaRecebidaDFe[], novas: NotaRecebidaDFe[]): NotaRecebidaDFe[] {
+  const map = new Map<string, NotaRecebidaDFe>();
+  for (const item of [...base, ...novas]) {
+    const ch = String(item.chaveAcesso || '').replace(/\D/g, '');
+    if (ch.length !== 44) continue;
+    const prev = map.get(ch);
+    if (!prev) {
+      map.set(ch, { ...item, chaveAcesso: ch });
+      continue;
+    }
+    const xmlRaw = item.xmlRaw || prev.xmlRaw;
+    const temXmlLocal = Boolean(item.temXmlLocal || prev.temXmlLocal || (xmlRaw && xmlRaw.includes('<infNFe')));
+    const temXmlCompleto = Boolean(item.temXmlCompleto || prev.temXmlCompleto || temXmlLocal);
+    const importadaNoEstoque = Boolean(item.importadaNoEstoque || prev.importadaNoEstoque);
+    map.set(ch, {
+      ...prev,
+      ...item,
+      chaveAcesso: ch,
+      emitenteNome:
+        item.emitenteNome && !item.emitenteNome.startsWith('Fornecedor ')
+          ? item.emitenteNome
+          : prev.emitenteNome || item.emitenteNome,
+      valorTotal: item.valorTotal > 0 ? item.valorTotal : prev.valorTotal,
+      status: item.status === 'cancelada' || prev.status === 'cancelada' ? 'cancelada' : item.status,
+      temXmlLocal,
+      temXmlCompleto,
+      xmlRaw,
+      importadaNoEstoque,
+      tipoDocumento: temXmlCompleto ? (item.tipoDocumento === 'local' ? 'local' : 'procNFe') : (item.tipoDocumento || prev.tipoDocumento),
+      nsu: item.nsu || prev.nsu,
+    });
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    const da = `${a.dataEmissao || ''}|${a.nsu || ''}|${a.numero || ''}`;
+    const db = `${b.dataEmissao || ''}|${b.nsu || ''}|${b.numero || ''}`;
+    return db.localeCompare(da);
+  });
+}
+
+async function salvarCacheDFe(notas: NotaRecebidaDFe[], ultNSU: string, maxNSU: string, ultimaSync: string) {
+  try {
+    // Armazena apenas metadados leves no cache (XML bruto fica em `nfe_importadas.xml_raw`)
+    const leves = notas.slice(0, 150).map(({ xmlRaw: _omit, ...rest }) => rest);
+    await (supabase as any).from('configuracoes').upsert(
+      [
+        { chave: 'sefaz_dfe_cache_notas', valor: JSON.stringify(leves), updated_at: ultimaSync },
+        { chave: 'sefaz_dfe_ult_nsu', valor: ultNSU, updated_at: ultimaSync },
+        { chave: 'sefaz_dfe_max_nsu', valor: maxNSU, updated_at: ultimaSync },
+        { chave: 'sefaz_dfe_ultima_sync', valor: ultimaSync, updated_at: ultimaSync },
+      ],
+      { onConflict: 'chave' }
+    );
+  } catch (err) {
+    console.warn('Não foi possível salvar cache DistDFe:', err);
+  }
+}
+
+// Lista e sincroniza notas fiscais emitidas contra o CNPJ na SEFAZ (com NSU + cache)
+export async function consultarNotasEmitidasContraCnpj(params: {
   cnpjDestinatario: string;
+  ufEmitente?: string;
   tokenFocus?: string;
   ambiente?: 'homologacao' | 'producao';
-}): Promise<NotaRecebidaDFe[]> {
+  forcarSefaz?: boolean;
+  reiniciarNsu?: boolean;
+  ultNSU?: string;
+}): Promise<ResultadoConsultaDFe> {
   const cnpjLimpo = params.cnpjDestinatario.replace(/\D/g, '');
+  const ponteLocalDisponivel = await verificarPonteSefazLocal();
 
-  // 1. Consulta notas já registradas no banco local com tipo = 'entrada'
+  // 1. Lê cache persistido e notas já registradas em `nfe_importadas`
+  let cacheNotas: NotaRecebidaDFe[] = [];
+  let cacheUltNsu = '000000000000000';
+  let cacheMaxNsu = '000000000000000';
+  let cacheSync = '';
+
+  try {
+    const { data: cfgRows } = await (supabase as any)
+      .from('configuracoes')
+      .select('chave, valor')
+      .in('chave', ['sefaz_dfe_cache_notas', 'sefaz_dfe_ult_nsu', 'sefaz_dfe_max_nsu', 'sefaz_dfe_ultima_sync']);
+    const cfgMap: Record<string, string> = {};
+    (cfgRows ?? []).forEach((r: any) => {
+      cfgMap[r.chave] = r.valor;
+    });
+    if (cfgMap.sefaz_dfe_cache_notas) {
+      const parsed = JSON.parse(cfgMap.sefaz_dfe_cache_notas);
+      if (Array.isArray(parsed)) cacheNotas = parsed;
+    }
+    if (cfgMap.sefaz_dfe_ult_nsu) cacheUltNsu = cfgMap.sefaz_dfe_ult_nsu.padStart(15, '0');
+    if (cfgMap.sefaz_dfe_max_nsu) cacheMaxNsu = cfgMap.sefaz_dfe_max_nsu.padStart(15, '0');
+    if (cfgMap.sefaz_dfe_ultima_sync) cacheSync = cfgMap.sefaz_dfe_ultima_sync;
+  } catch (err) {
+    console.warn('Erro ao ler cache DistDFe:', err);
+  }
+
   const { data: locais } = await (supabase as any)
     .from('nfe_importadas')
     .select('*')
     .order('data_emissao', { ascending: false })
-    .limit(30);
+    .limit(100);
 
-  const notasLocais: NotaRecebidaDFe[] = (locais ?? []).map((n: any) => ({
-    chaveAcesso: n.chave_acesso,
-    numero: n.numero || '1',
-    serie: n.serie || '1',
-    emitenteNome: n.emitente_nome || 'FORNECEDOR',
-    emitenteCnpj: n.emitente_cnpj || '',
-    destinatarioCnpj: n.destinatario_cnpj || cnpjLimpo,
-    dataEmissao: n.data_emissao,
-    valorTotal: Number(n.valor_total || 0),
-    status: (n.status === 'cancelada' ? 'cancelada' : 'autorizada') as any,
-    temXmlLocal: Boolean(n.xml_raw),
-  }));
+  const notasLocais: NotaRecebidaDFe[] = (locais ?? []).map((n: any) => {
+    const temXmlValido = Boolean(n.xml_raw && n.xml_raw.includes('<infNFe'));
+    return {
+      chaveAcesso: n.chave_acesso,
+      numero: n.numero || '1',
+      serie: n.serie || '1',
+      emitenteNome: n.emitente_nome || 'FORNECEDOR',
+      emitenteCnpj: n.emitente_cnpj || '',
+      destinatarioCnpj: n.destinatario_cnpj || cnpjLimpo,
+      dataEmissao: n.data_emissao,
+      valorTotal: Number(n.valor_total || 0),
+      status: (n.status === 'cancelada' ? 'cancelada' : 'autorizada') as any,
+      temXmlLocal: temXmlValido,
+      temXmlCompleto: temXmlValido,
+      xmlRaw: temXmlValido ? n.xml_raw : undefined,
+      importadaNoEstoque: n.status === 'processada',
+      tipoDocumento: 'local',
+    };
+  });
 
-  // Se já temos notas locais, retornamos elas
-  if (notasLocais.length > 0) {
-    return notasLocais;
+  const baseCombinada = mergeNotasDFe(cacheNotas, notasLocais);
+  const deveConsultarSefaz = Boolean(params.forcarSefaz) || baseCombinada.length === 0;
+
+  if (!deveConsultarSefaz) {
+    return {
+      notas: baseCombinada,
+      origem: 'cache_local',
+      ultNSU: cacheUltNsu,
+      maxNSU: cacheMaxNsu,
+      temMaisPaginas: Number(cacheUltNsu) < Number(cacheMaxNsu),
+      ultimaSync: cacheSync || undefined,
+      ponteLocalDisponivel,
+    };
   }
 
-  // 2. Se a lista local estiver vazia e houver API Focus configurada, consulta DFe
+  const nsuParaConsultar = params.reiniciarNsu
+    ? '000000000000000'
+    : (params.ultNSU || cacheUltNsu || '000000000000000').padStart(15, '0');
+
+  // 2. Consulta SEFAZ via Ponte Local HTTP/1.1 mTLS
+  let avisoBridge = '';
+  if (ponteLocalDisponivel && cnpjLimpo.length === 14) {
+    try {
+      const bridgeConfig = await getSupabaseBridgeConfig();
+      const res = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/listar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cnpjDestinatario: cnpjLimpo,
+          ufEmitente: params.ufEmitente,
+          ambiente: 'producao',
+          ultNSU: nsuParaConsultar,
+          maxPaginas: 3,
+          config: bridgeConfig,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok && body?.ok) {
+        const vindasSefaz: NotaRecebidaDFe[] = (body.notas || []).map((n: any) => ({
+          chaveAcesso: n.chaveAcesso,
+          numero: String(n.numero || '1'),
+          serie: String(n.serie || '001'),
+          emitenteNome: n.emitenteNome || 'Fornecedor',
+          emitenteCnpj: n.emitenteCnpj || '',
+          destinatarioCnpj: n.destinatarioCnpj || cnpjLimpo,
+          dataEmissao: n.dataEmissao || new Date().toISOString().split('T')[0],
+          valorTotal: Number(n.valorTotal || 0),
+          status: n.status === 'cancelada' ? 'cancelada' : 'autorizada',
+          temXmlLocal: Boolean(n.temXmlCompleto && n.xmlText),
+          temXmlCompleto: Boolean(n.temXmlCompleto),
+          xmlRaw: n.xmlText || undefined,
+          tipoDocumento: n.tipoDocumento || (n.temXmlCompleto ? 'procNFe' : 'resNFe'),
+          nsu: n.nsu,
+        }));
+
+        const combinadas = mergeNotasDFe(baseCombinada, vindasSefaz);
+        const novoUltNsu = String(body.ultNSU || nsuParaConsultar).padStart(15, '0');
+        const novoMaxNsu = String(body.maxNSU || novoUltNsu).padStart(15, '0');
+        const agoraIso = new Date().toISOString();
+
+        await salvarCacheDFe(combinadas, novoUltNsu, novoMaxNsu, agoraIso);
+
+        return {
+          notas: combinadas,
+          origem: 'sefaz_local',
+          cStat: body.cStat,
+          xMotivo: body.xMotivo,
+          aviso: body.aviso || undefined,
+          ultNSU: novoUltNsu,
+          maxNSU: novoMaxNsu,
+          temMaisPaginas: Boolean(body.temMaisPaginas),
+          ultimaSync: agoraIso,
+          ponteLocalDisponivel: true,
+        };
+      }
+      if (body?.erro) {
+        avisoBridge = body.erro;
+      }
+    } catch (err: any) {
+      avisoBridge = err?.message || 'Erro de comunicação com a ponte local SEFAZ.';
+    }
+  }
+
+  // 3. Fallback: Focus NFe ou Edge Function `sefaz-dfe`
   if (params.tokenFocus && params.tokenFocus.trim()) {
     try {
-      const endpoint = params.ambiente === 'producao'
-        ? `https://api.focusnfe.com.br/v2/nfes_recebidas?cnpj=${cnpjLimpo}`
-        : `https://homologacao.focusnfe.com.br/v2/nfes_recebidas?cnpj=${cnpjLimpo}`;
+      const endpoint =
+        params.ambiente === 'homologacao'
+          ? `https://homologacao.focusnfe.com.br/v2/nfes_recebidas?cnpj=${cnpjLimpo}`
+          : `https://api.focusnfe.com.br/v2/nfes_recebidas?cnpj=${cnpjLimpo}`;
 
       const res = await fetch(endpoint, {
-        headers: { 'Authorization': `Basic ${btoa(`${params.tokenFocus.trim()}:`)}` },
+        headers: { Authorization: `Basic ${btoa(`${params.tokenFocus.trim()}:`)}` },
       });
       if (res.ok) {
         const body = await res.json();
         if (Array.isArray(body)) {
-          return body.map((item: any) => ({
+          const focusNotas: NotaRecebidaDFe[] = body.map((item: any) => ({
             chaveAcesso: item.chave_nfe || item.chave,
             numero: String(item.numero || '1'),
             serie: String(item.serie || '1'),
@@ -301,8 +593,21 @@ export async function listarNotasEmitidasContraCnpj(params: {
             valorTotal: Number(item.valor_total || 0),
             status: item.situacao === 'cancelada' ? 'cancelada' : 'autorizada',
             temXmlLocal: false,
+            temXmlCompleto: false,
             nsu: item.nsu,
           }));
+          const combinadas = mergeNotasDFe(baseCombinada, focusNotas);
+          const agoraIso = new Date().toISOString();
+          await salvarCacheDFe(combinadas, cacheUltNsu, cacheMaxNsu, agoraIso);
+          return {
+            notas: combinadas,
+            origem: 'focus_api',
+            ultNSU: cacheUltNsu,
+            maxNSU: cacheMaxNsu,
+            temMaisPaginas: false,
+            ultimaSync: agoraIso,
+            ponteLocalDisponivel,
+          };
         }
       }
     } catch (e) {
@@ -310,5 +615,224 @@ export async function listarNotasEmitidasContraCnpj(params: {
     }
   }
 
-  return [];
+  // 4. Fallback Edge Function `sefaz-dfe` (caso ponte local não esteja rodando)
+  if (!ponteLocalDisponivel && cnpjLimpo.length === 14) {
+    try {
+      const { data: fnData, error: fnErr } = await supabase.functions.invoke('sefaz-dfe', {
+        body: {
+          action: 'listar',
+          cnpjDestinatario: cnpjLimpo,
+          tokenFocus: params.tokenFocus?.trim() || undefined,
+          ambiente: 'producao',
+          ultNSU: nsuParaConsultar,
+        },
+      });
+      if (!fnErr && Array.isArray(fnData?.notas)) {
+        const combinadas = mergeNotasDFe(baseCombinada, fnData.notas);
+        return {
+          notas: combinadas,
+          origem: 'sefaz_edge',
+          ultNSU: cacheUltNsu,
+          maxNSU: cacheMaxNsu,
+          temMaisPaginas: false,
+          ultimaSync: new Date().toISOString(),
+          ponteLocalDisponivel: false,
+        };
+      }
+      if (fnData?.error) {
+        avisoBridge = fnData.error;
+      }
+    } catch (edgeErr: any) {
+      avisoBridge = avisoBridge || edgeErr?.message || '';
+    }
+  }
+
+  return {
+    notas: baseCombinada,
+    origem: 'cache_local',
+    aviso:
+      avisoBridge ||
+      (!ponteLocalDisponivel
+        ? 'Ponte local HTTP/1.1 SEFAZ offline na porta 8765. Inicie o serviço local (`agente_autopecas.py --serve`) ou configure o Token Focus NFe para listar direto da SEFAZ.'
+        : undefined),
+    ultNSU: cacheUltNsu,
+    maxNSU: cacheMaxNsu,
+    temMaisPaginas: Number(cacheUltNsu) < Number(cacheMaxNsu),
+    ultimaSync: cacheSync || undefined,
+    ponteLocalDisponivel,
+  };
+}
+
+// Mantém assinatura retrocompatível retornando apenas o array de notas
+export async function listarNotasEmitidasContraCnpj(params: {
+  cnpjDestinatario: string;
+  tokenFocus?: string;
+  ambiente?: 'homologacao' | 'producao';
+}): Promise<NotaRecebidaDFe[]> {
+  const res = await consultarNotasEmitidasContraCnpj(params);
+  return res.notas;
+}
+
+// Baixa os XMLs completos de múltiplas NF-es em lote
+export async function baixarXmlSefazEmLote(params: {
+  chaves: string[];
+  cnpjDestinatario: string;
+  ufEmitente?: string;
+  tokenFocus?: string;
+  ambiente?: 'homologacao' | 'producao';
+  manifestarCiencia?: boolean;
+  xmlsEmMemoria?: Record<string, string>;
+  onProgress?: (atual: number, total: number, chaveAtual: string) => void;
+}): Promise<ResultadoBaixaLote> {
+  const chavesUnicas = Array.from(
+    new Set(params.chaves.map((c) => c.replace(/\D/g, '')).filter((c) => c.length === 44))
+  );
+
+  const resultadosMap = new Map<string, ResultadoBaixaLoteItem>();
+  const chavesParaConsultar: string[] = [];
+
+  // 1. Aproveita XMLs já em memória
+  for (const ch of chavesUnicas) {
+    const xmlMem = params.xmlsEmMemoria?.[ch];
+    if (xmlMem && xmlMem.includes('<infNFe') && !xmlMem.includes('SEFAZ_DFe_Distribuicao_v4.00')) {
+      resultadosMap.set(ch, { chaveAcesso: ch, ok: true, xmlText: xmlMem, origem: 'memoria' });
+    } else {
+      chavesParaConsultar.push(ch);
+    }
+  }
+
+  // 2. Aproveita XMLs reais já salvos no banco local
+  if (chavesParaConsultar.length > 0) {
+    try {
+      const { data: existentes } = await (supabase as any)
+        .from('nfe_importadas')
+        .select('chave_acesso, xml_raw')
+        .in('chave_acesso', chavesParaConsultar);
+
+      const encontradosLocal = new Set<string>();
+      for (const row of existentes ?? []) {
+        if (
+          row?.xml_raw &&
+          row.xml_raw.includes('<infNFe') &&
+          !row.xml_raw.includes('SEFAZ_DFe_Distribuicao_v4.00')
+        ) {
+          resultadosMap.set(row.chave_acesso, {
+            chaveAcesso: row.chave_acesso,
+            ok: true,
+            xmlText: row.xml_raw,
+            origem: 'banco_local',
+          });
+          encontradosLocal.add(row.chave_acesso);
+        }
+      }
+      for (let i = chavesParaConsultar.length - 1; i >= 0; i--) {
+        if (encontradosLocal.has(chavesParaConsultar[i])) {
+          chavesParaConsultar.splice(i, 1);
+        }
+      }
+    } catch (err) {
+      console.warn('Aviso ao consultar XMLs em lote no banco local:', err);
+    }
+  }
+
+  let concluidas = resultadosMap.size;
+  const total = chavesUnicas.length;
+  if (params.onProgress && concluidas > 0) {
+    params.onProgress(concluidas, total, chavesUnicas[0] || '');
+  }
+
+  // 3. Baixa chaves faltantes via Ponte Local (em blocos de 10 para atualizar progresso) ou fallback individual
+  if (chavesParaConsultar.length > 0) {
+    const ponteOk = await verificarPonteSefazLocal();
+    if (ponteOk) {
+      const bridgeConfig = await getSupabaseBridgeConfig();
+      const BLOCO = 10;
+      for (let i = 0; i < chavesParaConsultar.length; i += BLOCO) {
+        const chunk = chavesParaConsultar.slice(i, i + BLOCO);
+        params.onProgress?.(concluidas, total, chunk[0]);
+        try {
+          const res = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/baixar-lote`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chaves: chunk,
+              cnpjDestinatario: params.cnpjDestinatario,
+              ufEmitente: params.ufEmitente,
+              ambiente: 'producao',
+              manifestarCiencia: params.manifestarCiencia ?? true,
+              config: bridgeConfig,
+            }),
+          });
+          const body = await res.json().catch(() => null);
+          if (res.ok && Array.isArray(body?.resultados)) {
+            for (const item of body.resultados) {
+              resultadosMap.set(item.chaveAcesso, {
+                chaveAcesso: item.chaveAcesso,
+                ok: Boolean(item.ok && item.xmlText),
+                xmlText: item.xmlText,
+                origem: 'sefaz_dfe',
+                cStat: item.cStat,
+                manifestada: Boolean(item.manifestada),
+                erro: item.erro,
+              });
+              concluidas++;
+              params.onProgress?.(concluidas, total, item.chaveAcesso);
+            }
+          } else {
+            const erroMsg = body?.erro || `Erro HTTP ${res.status} na ponte local SEFAZ.`;
+            for (const ch of chunk) {
+              resultadosMap.set(ch, { chaveAcesso: ch, ok: false, erro: erroMsg });
+              concluidas++;
+            }
+            params.onProgress?.(concluidas, total, chunk[chunk.length - 1]);
+          }
+        } catch (err: any) {
+          for (const ch of chunk) {
+            resultadosMap.set(ch, { chaveAcesso: ch, ok: false, erro: err?.message || 'Falha de rede na ponte local.' });
+            concluidas++;
+          }
+          params.onProgress?.(concluidas, total, chunk[chunk.length - 1]);
+        }
+      }
+    } else {
+      for (const ch of chavesParaConsultar) {
+        params.onProgress?.(concluidas, total, ch);
+        try {
+          const res = await baixarXmlSefazPorChave({
+            chaveAcesso: ch,
+            cnpjDestinatario: params.cnpjDestinatario,
+            ufEmitente: params.ufEmitente,
+            tokenFocus: params.tokenFocus,
+            ambiente: params.ambiente,
+            manifestarCiencia: params.manifestarCiencia,
+          });
+          resultadosMap.set(ch, {
+            chaveAcesso: ch,
+            ok: true,
+            xmlText: res.xmlText,
+            origem: res.origem,
+          });
+        } catch (err: any) {
+          resultadosMap.set(ch, {
+            chaveAcesso: ch,
+            ok: false,
+            erro: err?.message || 'Não foi possível baixar o XML desta chave.',
+          });
+        }
+        concluidas++;
+        params.onProgress?.(concluidas, total, ch);
+      }
+    }
+  }
+
+  const resultados = chavesUnicas.map(
+    (ch) => resultadosMap.get(ch) || { chaveAcesso: ch, ok: false, erro: 'Sem resposta da SEFAZ.' }
+  );
+  const baixados = resultados.filter((r) => r.ok).length;
+  return {
+    total,
+    baixados,
+    erros: resultados.length - baixados,
+    resultados,
+  };
 }

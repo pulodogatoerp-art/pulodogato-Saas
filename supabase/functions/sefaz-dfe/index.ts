@@ -233,14 +233,14 @@ function signManifestacaoXml(params: {
 
   const signedInfo =
     `<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">` +
-    `<CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>` +
-    `<SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"/>` +
+    `<CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></CanonicalizationMethod>` +
+    `<SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"></SignatureMethod>` +
     `<Reference URI="#${id}">` +
     `<Transforms>` +
-    `<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>` +
-    `<Transform Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>` +
+    `<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></Transform>` +
+    `<Transform Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></Transform>` +
     `</Transforms>` +
-    `<DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"/>` +
+    `<DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"></DigestMethod>` +
     `<DigestValue>${digestValue}</DigestValue>` +
     `</Reference>` +
     `</SignedInfo>`;
@@ -281,7 +281,7 @@ Deno.serve(async (req) => {
 
   try {
     const body = await req.json();
-    const { action, chaveAcesso, cnpjDestinatario, tokenFocus, ambiente } = body;
+    const { action, chaveAcesso, cnpjDestinatario, tokenFocus, ambiente, ultNSU } = body;
 
     const url = Deno.env.get('SUPABASE_URL');
     const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -352,7 +352,7 @@ Deno.serve(async (req) => {
         : 'https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx';
 
     if (action === 'listar') {
-      const soap = buildDistDFeSoap({ tpAmb, cUFAutor, cnpj: effectiveCnpj, ultNSU: '0' });
+      const soap = buildDistDFeSoap({ tpAmb, cUFAutor, cnpj: effectiveCnpj, ultNSU: String(ultNSU || '0') });
       const xmlResp = await postSoapHttp11(distEndpoint, soap, certPem, keyPem);
       const docs = extractAllTags(xmlResp, 'docZip');
       const notas: any[] = [];

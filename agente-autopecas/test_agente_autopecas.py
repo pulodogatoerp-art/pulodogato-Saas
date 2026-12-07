@@ -1,3 +1,5 @@
+import base64
+import gzip
 import json
 import os
 import tempfile
@@ -6,6 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import agente_autopecas as ag
+import sefaz_dfe_bridge as dfe
 
 
 class TestAgenteAutopecas(unittest.TestCase):
@@ -94,6 +97,108 @@ class TestAgenteAutopecas(unittest.TestCase):
         self.assertEqual(kwargs["model"], ag.DEFAULT_GEMINI_MODEL)
         self.assertIn("EQUIPAMENTOS AGRÍCOLAS", kwargs["system_instruction"])
         self.assertEqual(out, "Filtro hidráulico John Deere AT308569.")
+
+
+class TestSefazDfeBridge(unittest.TestCase):
+    def test_build_dist_dfe_soap_nsu_e_chave(self):
+        soap_nsu = dfe.build_dist_dfe_soap(
+            tp_amb="1",
+            c_uf_autor="50",
+            cnpj="64.514.013/0001-61",
+            ult_nsu="123",
+        )
+        self.assertIn("<tpAmb>1</tpAmb>", soap_nsu)
+        self.assertIn("<cUFAutor>50</cUFAutor>", soap_nsu)
+        self.assertIn("<CNPJ>64514013000161</CNPJ>", soap_nsu)
+        self.assertIn("<ultNSU>000000000000123</ultNSU>", soap_nsu)
+
+        chave = "50261264514013000161550010000009731623209881"
+        soap_ch = dfe.build_dist_dfe_soap(
+            tp_amb="1",
+            c_uf_autor="50",
+            cnpj="64514013000161",
+            chave_acesso=chave,
+        )
+        self.assertIn(f"<consChNFe><chNFe>{chave}</chNFe></consChNFe>", soap_ch)
+
+    def test_parse_ret_dist_dfe_mescla_resnfe_procnfe_e_cancelamento(self):
+        ch1 = "35261112345678000195550010000012341000012345"
+        ch2 = "35261112345678000195550010000056781000056789"
+
+        res_nfe_1 = (
+            '<resNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01">'
+            f"<chNFe>{ch1}</chNFe><CNPJ>12345678000195</CNPJ><xNome>DISTRIBUIDORA ALFA</xNome>"
+            "<dhEmi>2026-11-20T10:00:00-03:00</dhEmi><vNF>1250.50</vNF><cSitNFe>1</cSitNFe>"
+            "</resNFe>"
+        )
+        proc_nfe_1 = (
+            '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">'
+            f'<NFe><infNFe Id="NFe{ch1}" versao="4.00">'
+            "<ide><nNF>1234</nNF><serie>1</serie><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide>"
+            "<emit><CNPJ>12345678000195</CNPJ><xNome>DISTRIBUIDORA ALFA LTDA</xNome></emit>"
+            "<dest><CNPJ>64514013000161</CNPJ></dest>"
+            "<total><ICMSTot><vNF>1250.50</vNF></ICMSTot></total>"
+            "</infNFe></NFe>"
+            "<protNFe><infProt><cStat>100</cStat></infProt></protNFe>"
+            "</nfeProc>"
+        )
+        res_nfe_2 = (
+            '<resNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01">'
+            f"<chNFe>{ch2}</chNFe><CNPJ>12345678000195</CNPJ><xNome>FORNECEDOR BETA</xNome>"
+            "<dhEmi>2026-11-21T11:00:00-03:00</dhEmi><vNF>320.00</vNF><cSitNFe>1</cSitNFe>"
+            "</resNFe>"
+        )
+        ev_canc_2 = (
+            '<resEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01">'
+            f"<chNFe>{ch2}</chNFe><tpEvento>110111</tpEvento>"
+            "</resEvento>"
+        )
+
+        def gz(txt: str) -> str:
+            return base64.b64encode(gzip.compress(txt.encode("utf-8"))).decode("ascii")
+
+        xml_ret = (
+            '<retDistDFeInt xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01">'
+            "<cStat>138</cStat><xMotivo>Documento localizado</xMotivo>"
+            "<ultNSU>000000000000010</ultNSU><maxNSU>000000000000015</maxNSU>"
+            "<loteDistDFeInt>"
+            f'<docZip NSU="000000000000007" schema="resNFe_v1.01.xsd">{gz(res_nfe_1)}</docZip>'
+            f'<docZip NSU="000000000000008" schema="procNFe_v4.00.xsd">{gz(proc_nfe_1)}</docZip>'
+            f'<docZip NSU="000000000000009" schema="resNFe_v1.01.xsd">{gz(res_nfe_2)}</docZip>'
+            f'<docZip NSU="000000000000010" schema="resEvento_v1.01.xsd">{gz(ev_canc_2)}</docZip>'
+            "</loteDistDFeInt>"
+            "</retDistDFeInt>"
+        )
+
+        parsed = dfe.parse_ret_dist_dfe(xml_ret, cnpj_destinatario="64514013000161")
+        self.assertEqual(parsed["cStat"], "138")
+        self.assertEqual(parsed["ultNSU"], "000000000000010")
+        self.assertEqual(parsed["maxNSU"], "000000000000015")
+        self.assertEqual(len(parsed["notas"]), 2)
+
+        by_ch = {n["chaveAcesso"]: n for n in parsed["notas"]}
+        self.assertTrue(by_ch[ch1]["temXmlCompleto"])
+        self.assertEqual(by_ch[ch1]["tipoDocumento"], "procNFe")
+        self.assertEqual(by_ch[ch1]["emitenteNome"], "DISTRIBUIDORA ALFA LTDA")
+        self.assertEqual(by_ch[ch2]["status"], "cancelada")
+        self.assertFalse(by_ch[ch2]["temXmlCompleto"])
+
+    def test_build_manifestacao_ciencia_soap_sem_auto_fechamento_em_signed_info(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        fake_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        soap = dfe.build_manifestacao_ciencia_soap(
+            chave_acesso="50261264514013000161550010000009731623209881",
+            cnpj="64514013000161",
+            tp_amb="1",
+            private_key=fake_key,
+            cert_der_b64="REVSUkVTVA==",
+            dh_evento="2026-12-07T09:00:00-04:00",
+        )
+        signed_block = soap.split("<SignedInfo", 1)[1].split("</SignedInfo>", 1)[0]
+        self.assertNotIn("/>", signed_block)
+        self.assertIn("<tpEvento>210210</tpEvento>", soap)
+        self.assertIn("<descEvento>Ciencia da Operacao</descEvento>", soap)
 
 
 if __name__ == "__main__":
