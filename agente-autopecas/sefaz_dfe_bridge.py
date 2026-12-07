@@ -67,6 +67,7 @@ SOAP_ACTIONS = {
 }
 
 LOCAL_CERTS_DIR = Path(__file__).resolve().parent / ".local-certs"
+_CACHE_PROC_NFE: dict[str, str] = {}
 
 
 def _limpar_digitos(valor: Any) -> str:
@@ -397,22 +398,23 @@ def build_dist_dfe_soap(
     )
 
 
-def build_manifestacao_ciencia_soap(
+def build_manifestacao_soap(
     *,
     chave_acesso: str,
     cnpj: str,
     tp_amb: str,
     private_key: Any,
     cert_der_b64: str,
+    tp_evento: str = "210210",
+    desc_evento: str = "Ciencia da Operacao",
     dh_evento: str | None = None,
 ) -> str:
-    """Monta e assina evento de Ciência da Operação (tpEvento=210210) em C14N estrito."""
+    """Monta e assina evento de Manifestação do Destinatário (210210 ou 210200) em C14N estrito."""
     if not CRYPTOGRAPHY_AVAILABLE:
         raise RuntimeError("Biblioteca 'cryptography' necessária para assinar evento da SEFAZ.")
 
     chave_limpa = _limpar_digitos(chave_acesso)
     cnpj_limpo = _limpar_digitos(cnpj).zfill(14)[-14:]
-    tp_evento = "210210"
     n_seq = "1"
     evento_id = f"ID{tp_evento}{chave_limpa}01"
 
@@ -430,7 +432,7 @@ def build_manifestacao_ciencia_soap(
         f"<tpEvento>{tp_evento}</tpEvento>"
         f"<nSeqEvento>{n_seq}</nSeqEvento>"
         "<verEvento>1.00</verEvento>"
-        '<detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento>'
+        f'<detEvento versao="1.00"><descEvento>{desc_evento}</descEvento></detEvento>'
         "</infEvento>"
     )
 
@@ -484,6 +486,28 @@ def build_manifestacao_ciencia_soap(
         "</nfeDadosMsg>"
         "</soap12:Body>"
         "</soap12:Envelope>"
+    )
+
+
+def build_manifestacao_ciencia_soap(
+    *,
+    chave_acesso: str,
+    cnpj: str,
+    tp_amb: str,
+    private_key: Any,
+    cert_der_b64: str,
+    dh_evento: str | None = None,
+) -> str:
+    """Atalho retrocompatível para Ciência da Operação (210210)."""
+    return build_manifestacao_soap(
+        chave_acesso=chave_acesso,
+        cnpj=cnpj,
+        tp_amb=tp_amb,
+        private_key=private_key,
+        cert_der_b64=cert_der_b64,
+        tp_evento="210210",
+        desc_evento="Ciencia da Operacao",
+        dh_evento=dh_evento,
     )
 
 
@@ -704,6 +728,8 @@ def listar_notas_dfe(payload: dict[str, Any]) -> dict[str, Any]:
 
             for nota in parsed["notas"]:
                 ch = nota["chaveAcesso"]
+                if nota.get("temXmlCompleto") and nota.get("xmlText"):
+                    _CACHE_PROC_NFE[ch] = nota["xmlText"]
                 atual = notas_map.get(ch)
                 if not atual or (nota.get("temXmlCompleto") and not atual.get("temXmlCompleto")):
                     notas_map[ch] = nota
@@ -749,6 +775,77 @@ def listar_notas_dfe(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _enviar_manifestacao(
+    evento_endpoint: str,
+    chave_limpa: str,
+    params: dict[str, str],
+    creds: dict[str, Any],
+    ssl_ctx: ssl.SSLContext,
+    tp_evento: str,
+    desc_evento: str,
+) -> tuple[str, str]:
+    evento_soap = build_manifestacao_soap(
+        chave_acesso=chave_limpa,
+        cnpj=params["cnpj"],
+        tp_amb=params["tpAmb"],
+        private_key=creds["private_key"],
+        cert_der_b64=creds["cert_der_b64"],
+        tp_evento=tp_evento,
+        desc_evento=desc_evento,
+    )
+    try:
+        ev_resp = post_soap_http11(evento_endpoint, evento_soap, ssl_ctx, soap_action=SOAP_ACTIONS["evento"])
+        ev_root = ET.fromstring(ev_resp)
+        fault_txt = _find_text(ev_root, "Text", "faultstring")
+        if fault_txt:
+            return "SOAP_FAULT", fault_txt
+        ret_ev_node = _find_child(ev_root, "retEvento")
+        ret_ev = ret_ev_node if ret_ev_node is not None else ev_root
+        return _find_text(ret_ev, "cStat"), _find_text(ret_ev, "xMotivo")
+    except Exception as exc_ev:
+        return "ERR_EVENTO", str(exc_ev)
+
+
+def _varrer_dist_nsu_para_chave(
+    dist_endpoint: str,
+    chave_limpa: str,
+    params: dict[str, str],
+    ssl_ctx: ssl.SSLContext,
+    max_paginas: int = 5,
+) -> tuple[str | None, str, str]:
+    """Fallback: varre `distNSU` desde o início quando `consChNFe` devolve 137 apesar do XML estar no fluxo NSU."""
+    ult_nsu = "000000000000000"
+    last_c_stat = ""
+    last_x_motivo = ""
+    for idx in range(max_paginas):
+        soap = build_dist_dfe_soap(
+            tp_amb=params["tpAmb"],
+            c_uf_autor=params["cUFAutor"],
+            cnpj=params["cnpj"],
+            ult_nsu=ult_nsu,
+        )
+        resp = post_soap_http11(dist_endpoint, soap, ssl_ctx, soap_action=SOAP_ACTIONS["dist"])
+        parsed = parse_ret_dist_dfe(resp, cnpj_destinatario=params["cnpj"])
+        last_c_stat = parsed["cStat"] or last_c_stat
+        last_x_motivo = parsed["xMotivo"] or last_x_motivo
+        ult_nsu = parsed["ultNSU"]
+        max_nsu = parsed["maxNSU"]
+
+        for nota in parsed["notas"]:
+            if nota.get("temXmlCompleto") and nota.get("xmlText"):
+                _CACHE_PROC_NFE[nota["chaveAcesso"]] = nota["xmlText"]
+
+        if chave_limpa in _CACHE_PROC_NFE:
+            return _CACHE_PROC_NFE[chave_limpa], last_c_stat, last_x_motivo
+
+        if last_c_stat != "138" or int(ult_nsu or "0") >= int(max_nsu or "0"):
+            break
+        if idx + 1 < max_paginas:
+            time.sleep(0.25)
+
+    return _CACHE_PROC_NFE.get(chave_limpa), last_c_stat, last_x_motivo
+
+
 def _consultar_e_manifestar_chave(
     chave_limpa: str,
     *,
@@ -757,6 +854,17 @@ def _consultar_e_manifestar_chave(
     ssl_ctx: ssl.SSLContext,
     manifestar_ciencia: bool = True,
 ) -> dict[str, Any]:
+    if chave_limpa in _CACHE_PROC_NFE:
+        return {
+            "ok": True,
+            "chaveAcesso": chave_limpa,
+            "xmlText": _CACHE_PROC_NFE[chave_limpa],
+            "origem": "sefaz_dfe",
+            "cStat": "138",
+            "xMotivo": "Documento localizado no cache NSU",
+            "manifestada": False,
+        }
+
     dist_endpoint = DIST_ENDPOINTS[params["tpAmb"]]
     evento_endpoint = EVENTO_ENDPOINTS[params["tpAmb"]]
 
@@ -773,6 +881,7 @@ def _consultar_e_manifestar_chave(
 
     for nota in parsed1["notas"]:
         if nota.get("temXmlCompleto") and nota.get("xmlText"):
+            _CACHE_PROC_NFE[chave_limpa] = nota["xmlText"]
             return {
                 "ok": True,
                 "chaveAcesso": chave_limpa,
@@ -793,34 +902,23 @@ def _consultar_e_manifestar_chave(
         }
 
     manifestada = False
+    evento_tipo = "210210"
     evento_c_stat = ""
     evento_motivo = ""
     if manifestar_ciencia:
-        evento_soap = build_manifestacao_ciencia_soap(
-            chave_acesso=chave_limpa,
-            cnpj=params["cnpj"],
-            tp_amb=params["tpAmb"],
-            private_key=creds["private_key"],
-            cert_der_b64=creds["cert_der_b64"],
+        evento_c_stat, evento_motivo = _enviar_manifestacao(
+            evento_endpoint, chave_limpa, params, creds, ssl_ctx, "210210", "Ciencia da Operacao"
         )
-        try:
-            ev_resp = post_soap_http11(evento_endpoint, evento_soap, ssl_ctx, soap_action=SOAP_ACTIONS["evento"])
-            ev_root = ET.fromstring(ev_resp)
-            fault_txt = _find_text(ev_root, "Text", "faultstring")
-            if fault_txt:
-                evento_c_stat = "SOAP_FAULT"
-                evento_motivo = fault_txt
-            else:
-                ret_ev_node = _find_child(ev_root, "retEvento")
-                ret_ev = ret_ev_node if ret_ev_node is not None else ev_root
-                evento_c_stat = _find_text(ret_ev, "cStat")
-                evento_motivo = _find_text(ret_ev, "xMotivo")
-                if evento_c_stat in ("135", "136", "573"):
-                    manifestada = True
-                    time.sleep(2.0)
-        except Exception as exc_ev:
-            evento_c_stat = "ERR_EVENTO"
-            evento_motivo = str(exc_ev)
+        # cStat 596 = prazo de 10 dias da Ciência (210210) expirou -> usa Confirmação da Operação (210200, até 180 dias)
+        if evento_c_stat == "596":
+            evento_tipo = "210200"
+            evento_c_stat, evento_motivo = _enviar_manifestacao(
+                evento_endpoint, chave_limpa, params, creds, ssl_ctx, "210200", "Confirmacao da Operacao"
+            )
+
+        if evento_c_stat in ("135", "136", "573"):
+            manifestada = True
+            time.sleep(2.0)
 
         for tentativa in range(2):
             soap2 = build_dist_dfe_soap(
@@ -836,6 +934,7 @@ def _consultar_e_manifestar_chave(
 
             for nota in parsed2["notas"]:
                 if nota.get("temXmlCompleto") and nota.get("xmlText"):
+                    _CACHE_PROC_NFE[chave_limpa] = nota["xmlText"]
                     return {
                         "ok": True,
                         "chaveAcesso": chave_limpa,
@@ -844,6 +943,7 @@ def _consultar_e_manifestar_chave(
                         "cStat": c_stat,
                         "xMotivo": x_motivo,
                         "manifestada": manifestada,
+                        "eventoTipo": evento_tipo,
                         "eventoCStat": evento_c_stat,
                         "eventoMotivo": evento_motivo,
                     }
@@ -853,9 +953,27 @@ def _consultar_e_manifestar_chave(
                 continue
             break
 
+    # Fallback final: quando consChNFe devolve 137 mas o documento está no lote distNSU
+    if c_stat == "137":
+        xml_nsu, nsu_stat, nsu_motivo = _varrer_dist_nsu_para_chave(dist_endpoint, chave_limpa, params, ssl_ctx)
+        if xml_nsu:
+            return {
+                "ok": True,
+                "chaveAcesso": chave_limpa,
+                "xmlText": xml_nsu,
+                "origem": "sefaz_dfe",
+                "cStat": nsu_stat or "138",
+                "xMotivo": nsu_motivo or "Documento localizado via distNSU",
+                "manifestada": manifestada,
+                "eventoTipo": evento_tipo,
+                "eventoCStat": evento_c_stat,
+                "eventoMotivo": evento_motivo,
+            }
+
     detalhe_ev = ""
     if evento_c_stat or evento_motivo:
-        detalhe_ev = f" | Ciência 210210 ({evento_c_stat or '—'}): {evento_motivo}"
+        ev_label = "Confirmação 210200" if evento_tipo == "210200" else "Ciência 210210"
+        detalhe_ev = f" | {ev_label} ({evento_c_stat or '—'}): {evento_motivo}"
 
     return {
         "ok": False,
@@ -863,6 +981,7 @@ def _consultar_e_manifestar_chave(
         "cStat": c_stat,
         "xMotivo": x_motivo,
         "manifestada": manifestada,
+        "eventoTipo": evento_tipo,
         "eventoCStat": evento_c_stat,
         "eventoMotivo": evento_motivo,
         "erro": f"SEFAZ ({c_stat or 'sem código'}): {x_motivo or 'XML completo ainda não disponibilizado.'}{detalhe_ev}",

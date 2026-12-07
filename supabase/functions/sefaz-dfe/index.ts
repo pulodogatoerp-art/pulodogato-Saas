@@ -221,8 +221,11 @@ function signManifestacaoXml(params: {
   tpAmb: string;
   privKey: any;
   certDerB64: string;
+  tpEvento?: string;
+  descEvento?: string;
 }) {
-  const tpEvento = '210210'; // Ciência da Operação
+  const tpEvento = params.tpEvento || '210210';
+  const descEvento = params.descEvento || 'Ciencia da Operacao';
   const nSeqEvento = '1';
   const id = `ID${tpEvento}${params.chaveAcesso}01`;
   const dhEvento = new Date().toISOString().replace(/\.\d{3}Z$/, '-04:00');
@@ -237,7 +240,7 @@ function signManifestacaoXml(params: {
     `<tpEvento>${tpEvento}</tpEvento>` +
     `<nSeqEvento>${nSeqEvento}</nSeqEvento>` +
     `<verEvento>1.00</verEvento>` +
-    `<detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento>` +
+    `<detEvento versao="1.00"><descEvento>${descEvento}</descEvento></detEvento>` +
     `</infEvento>`;
 
   const md1 = forge.md.sha1.create();
@@ -423,7 +426,19 @@ Deno.serve(async (req) => {
       certDerB64,
     });
 
-    await postSoapHttp11(eventoEndpoint, eventoSoap, certPem, keyPem, EVENTO_SOAP_ACTION).catch(() => null);
+    const evResp = await postSoapHttp11(eventoEndpoint, eventoSoap, certPem, keyPem, EVENTO_SOAP_ACTION).catch(() => '');
+    if (extractTag(evResp, 'cStat') === '596') {
+      const confirmSoap = signManifestacaoXml({
+        chaveAcesso: chaveLimpa,
+        cnpj: effectiveCnpj,
+        tpAmb,
+        privKey,
+        certDerB64,
+        tpEvento: '210200',
+        descEvento: 'Confirmacao da Operacao',
+      });
+      await postSoapHttp11(eventoEndpoint, confirmSoap, certPem, keyPem, EVENTO_SOAP_ACTION).catch(() => null);
+    }
 
     // Reconsulta a SEFAZ após ciência da operação
     const soap2 = buildDistDFeSoap({ tpAmb, cUFAutor, cnpj: effectiveCnpj, chaveAcesso: chaveLimpa });

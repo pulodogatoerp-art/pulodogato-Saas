@@ -228,6 +228,66 @@ class TestSefazDfeBridge(unittest.TestCase):
             with patch.object(dfe, "LOCAL_CERTS_DIR", certs_dir):
                 self.assertEqual(dfe._buscar_pfx_local_dir(), b"PFX_BYTES_OK")
 
+    def test_build_manifestacao_200_e_fallback_596_mais_dist_nsu(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        fake_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        chave = "50261148263262000418550010000134081002400155"
+        soap_200 = dfe.build_manifestacao_soap(
+            chave_acesso=chave,
+            cnpj="64514013000161",
+            tp_amb="1",
+            private_key=fake_key,
+            cert_der_b64="REVSUkVTVA==",
+            tp_evento="210200",
+            desc_evento="Confirmacao da Operacao",
+            dh_evento="2026-12-07T09:00:00-04:00",
+        )
+        signed_block = soap_200.split("<SignedInfo", 1)[1].split("</SignedInfo>", 1)[0]
+        self.assertNotIn("/>", signed_block)
+        self.assertIn("<tpEvento>210200</tpEvento>", soap_200)
+        self.assertIn("<descEvento>Confirmacao da Operacao</descEvento>", soap_200)
+
+        proc_nfe = (
+            '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">'
+            f'<NFe><infNFe Id="NFe{chave}" versao="4.00">'
+            "<ide><nNF>13408</nNF><serie>1</serie><dhEmi>2026-11-10T10:00:00-04:00</dhEmi></ide>"
+            "<emit><CNPJ>48263262000418</CNPJ><xNome>FORNECEDOR TESTE</xNome></emit>"
+            "<dest><CNPJ>64514013000161</CNPJ></dest>"
+            "<total><ICMSTot><vNF>500.00</vNF></ICMSTot></total>"
+            "</infNFe></NFe><protNFe><infProt><cStat>100</cStat></infProt></protNFe></nfeProc>"
+        )
+        gz_b64 = base64.b64encode(gzip.compress(proc_nfe.encode("utf-8"))).decode("ascii")
+        ret_137 = '<retDistDFeInt xmlns="http://www.portalfiscal.inf.br/nfe"><cStat>137</cStat><xMotivo>Nenhum</xMotivo><ultNSU>0</ultNSU><maxNSU>0</maxNSU></retDistDFeInt>'
+        ret_138 = (
+            '<retDistDFeInt xmlns="http://www.portalfiscal.inf.br/nfe">'
+            "<cStat>138</cStat><xMotivo>OK</xMotivo><ultNSU>1</ultNSU><maxNSU>1</maxNSU>"
+            f'<loteDistDFeInt><docZip NSU="1" schema="procNFe_v4.00.xsd">{gz_b64}</docZip></loteDistDFeInt>'
+            "</retDistDFeInt>"
+        )
+        ev_596 = '<retEvento xmlns="http://www.portalfiscal.inf.br/nfe"><infEvento><cStat>596</cStat><xMotivo>Prazo 10 dias</xMotivo></infEvento></retEvento>'
+        ev_135 = '<retEvento xmlns="http://www.portalfiscal.inf.br/nfe"><infEvento><cStat>135</cStat><xMotivo>Evento registrado</xMotivo></infEvento></retEvento>'
+
+        respostas = [ret_137, ev_596, ev_135, ret_137, ret_137, ret_138]
+        dfe._CACHE_PROC_NFE.pop(chave, None)
+        with (
+            patch.object(dfe, "post_soap_http11", side_effect=respostas),
+            patch("sefaz_dfe_bridge.time.sleep"),
+        ):
+            res = dfe._consultar_e_manifestar_chave(
+                chave,
+                params={"tpAmb": "1", "cUFAutor": "50", "cnpj": "64514013000161", "uf": "MS"},
+                creds={"private_key": fake_key, "cert_der_b64": "REVSUkVTVA=="},
+                ssl_ctx=MagicMock(),
+                manifestar_ciencia=True,
+            )
+        dfe._CACHE_PROC_NFE.pop(chave, None)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["eventoTipo"], "210200")
+        self.assertEqual(res["eventoCStat"], "135")
+        self.assertIn("<nNF>13408</nNF>", res["xmlText"])
+
 
 if __name__ == "__main__":
     unittest.main()
