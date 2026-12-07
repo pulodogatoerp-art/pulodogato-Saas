@@ -172,4 +172,69 @@ describe('Cupom Fiscal (NFC-e Modelo 65) em Homologação', () => {
     // Resto = 1 (último dígito aumentado em 1 * peso 2 = +2 -> 12 mod 11 = 1) -> DV = 0
     expect(calcularDvChave('5026126451401300016155001000000973162320989')).toBe(0);
   });
+
+  it('gera NF-e Modelo 55 de Devolução (finNFe=4, CFOP 5411) com NFref, CSOSN 900/500, tPag=90 e impostoDevol', async () => {
+    const chaveCompra = '50261252657317000107550010000186411705111202';
+    const devolucaoDados: NFeVendaData = {
+      ...baseDados,
+      vendaId: 'devolucao-teste-5411',
+      vendaNumero: 'DEV-5411-1',
+      modelo: '55',
+      tipo: 'nfe',
+      finalidade: 4,
+      chaveReferenciada: chaveCompra,
+      naturezaOperacao: 'DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO COM ST',
+      destinatario: {
+        nome: 'DISTRIBUIDORA DE AUTO PECAS LTDA',
+        cpfCnpj: '52657317000107',
+        ie: '281234560',
+        uf: 'MS',
+      },
+      itens: [
+        {
+          ...baseDados.itens[0],
+          cfop: '5411',
+          csosn: '900',
+          cest: '0105500',
+          vIPIDevol: 5.5,
+          pDevol: 100,
+        },
+        {
+          ...baseDados.itens[0],
+          id: '2',
+          codigo: 'TESTE-002',
+          cfop: '5411',
+          csosn: '500',
+        },
+      ],
+      totalProdutos: 90,
+      totalVenda: 95.5,
+    };
+
+    const res = await emitirDocumentoFiscal(devolucaoDados);
+    expect(res.sucesso).toBe(true);
+    expect(res.modelo).toBe('55');
+    expect(res.xml).toContain('<finNFe>4</finNFe>');
+    expect(res.xml).toContain('<indPres>9</indPres>');
+    expect(res.xml).toContain(`<NFref>\n          <refNFe>${chaveCompra}</refNFe>\n        </NFref>`);
+    expect(res.xml).toContain('<CFOP>5411</CFOP>');
+    expect(res.xml).toContain('<CEST>0105500</CEST>');
+    expect(res.xml).toContain('<CSOSN>900</CSOSN>');
+    expect(res.xml).toContain('<CSOSN>500</CSOSN>');
+    expect(res.xml).toContain('<indIEDest>1</indIEDest>');
+    expect(res.xml).toContain('<IE>281234560</IE>');
+    expect(res.xml).toContain('<vIPIDevol>5.50</vIPIDevol>');
+    expect(res.xml).toContain('<tPag>90</tPag>');
+    expect(res.xml).toContain('<vPag>0.00</vPag>');
+
+    // Exige Modelo 55 em devoluções
+    await expect(
+      emitirDocumentoFiscal({ ...devolucaoDados, modelo: '65', tipo: 'nfce' })
+    ).rejects.toThrow(/Modelo 55/i);
+
+    // Exige chave referenciada de 44 dígitos
+    await expect(
+      emitirDocumentoFiscal({ ...devolucaoDados, chaveReferenciada: '' })
+    ).rejects.toThrow(/44 dígitos/i);
+  });
 });

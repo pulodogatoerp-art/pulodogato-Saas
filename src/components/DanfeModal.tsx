@@ -64,6 +64,11 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           <div className="flex items-center gap-2">
             <ShieldCheck className="text-emerald-400" size={20} />
             <span className="font-semibold text-sm">DANFE — Nota Fiscal Eletrônica</span>
+            {dados.finalidade === 4 && (
+              <span className="text-xs bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full font-mono">
+                DEVOLUÇÃO (finNFe 4)
+              </span>
+            )}
             <span className="text-xs bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-mono flex items-center gap-1">
               <CheckCircle size={12} /> {resultado.status.toUpperCase()}
             </span>
@@ -172,6 +177,14 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
               <span className="text-[7px] uppercase font-bold text-gray-600 block">Protocolo de Autorização de Uso</span>
               <span className="font-bold font-mono">{resultado.protocoloAutorizacao} — {new Date(resultado.dataAutorizacao).toLocaleString('pt-BR')}</span>
             </div>
+            {dados.finalidade === 4 && (dados.chaveReferenciada || dados.chavesReferenciadas?.[0]) && (
+              <div className="col-span-12 p-1 border-t border-black bg-amber-50">
+                <span className="text-[7px] uppercase font-bold text-gray-700">Chave da NF-e Referenciada (Devolução): </span>
+                <span className="font-mono font-bold">
+                  {formatarChave(dados.chaveReferenciada || dados.chavesReferenciadas?.[0] || '')}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* DESTINATÁRIO / REMETENTE */}

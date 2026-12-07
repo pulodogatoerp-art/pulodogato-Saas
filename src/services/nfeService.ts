@@ -2,6 +2,7 @@ import { supabase } from '@/integrations/supabase/client';
 
 export type TipoDocumentoFiscal = 'nfe' | 'nfce';
 export type ModeloFiscal = '55' | '65'; // 55: NF-e, 65: NFC-e
+export type FinalidadeNFe = 1 | 2 | 3 | 4; // 1: Normal, 2: Complementar, 3: Ajuste, 4: Devolucao de mercadoria
 
 export interface NFeEmitente {
   cnpj: string;
@@ -20,6 +21,8 @@ export interface NFeEmitente {
 export interface NFeDestinatario {
   nome: string;
   cpfCnpj?: string;
+  ie?: string;
+  indIEDest?: '1' | '2' | '9';
   endereco?: string;
   bairro?: string;
   cidade?: string;
@@ -34,13 +37,17 @@ export interface NFeItem {
   codigo: string;
   descricao: string;
   ncm: string;
+  cest?: string;
   cfop: string;
+  csosn?: string;
   unidade: string;
   quantidade: number;
   valorUnitario: number;
   valorTotal: number;
   icmsAliquota?: number;
   ipiAliquota?: number;
+  vIPIDevol?: number;
+  pDevol?: number;
   pisAliquota?: number;
   cofinsAliquota?: number;
 }
@@ -54,6 +61,13 @@ export interface NFeVendaData {
   numero: number;
   modelo?: ModeloFiscal; // '55' (NF-e) ou '65' (NFC-e)
   tipo?: TipoDocumentoFiscal; // 'nfe' ou 'nfce'
+  finalidade?: FinalidadeNFe; // 1 = Normal, 4 = Devolução de mercadoria
+  chaveReferenciada?: string;
+  chavesReferenciadas?: string[];
+  idDest?: '1' | '2' | '3';
+  indFinal?: '0' | '1';
+  indPres?: string;
+  tipoRegistro?: 'saida' | 'devolucao';
   ambiente: 'homologacao' | 'producao';
   formaPagamento: string;
   freteModalidade: number; // 0: Emitente (CIF), 1: Destinatário (FOB), 9: Sem frete
@@ -209,6 +223,8 @@ export function gerarQrCodeNfce(chaveAcesso: string, ambiente: 'homologacao' | '
 export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo: string): string {
   const mod = dados.modelo || (dados.tipo === 'nfce' ? '65' : '55');
   const isNfce = mod === '65';
+  const finalidade: FinalidadeNFe = dados.finalidade || 1;
+  const isDevolucao = finalidade === 4;
   const cUF = chaveAcesso.slice(0, 2);
   const cNF = chaveAcesso.slice(35, 43);
   const cDV = chaveAcesso.slice(43, 44);
@@ -218,17 +234,79 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
   const docDest = (dados.destinatario.cpfCnpj || '').replace(/\D/g, '');
   const isCnpj = docDest.length === 14;
   const temDestinatario = Boolean(dados.destinatario.nome?.trim() || docDest);
+  const ieDestDigitos = (dados.destinatario.ie || '').replace(/\D/g, '');
+  const indIEDest = ieDestDigitos ? '1' : (dados.destinatario.indIEDest || '9');
 
+  const ufEmit = (dados.emitente.uf || 'MS').toUpperCase();
+  const ufDest = (dados.destinatario.uf || ufEmit).toUpperCase();
+  const primeiroCfop = (dados.itens[0]?.cfop || '').replace(/\D/g, '');
+  const idDest = dados.idDest || (primeiroCfop.startsWith('6') || ufDest !== ufEmit ? '2' : '1');
+  const indFinal = dados.indFinal ?? (isDevolucao ? '0' : '1');
+  const indPres = dados.indPres ?? (isDevolucao ? '9' : '1');
+
+  const chavesRef = Array.from(
+    new Set(
+      [...(dados.chavesReferenciadas || []), ...(dados.chaveReferenciada ? [dados.chaveReferenciada] : [])]
+        .map(c => c.replace(/\D/g, ''))
+        .filter(c => c.length === 44)
+    )
+  );
+  const nfRefXml = chavesRef.map(ch => `\n        <NFref>\n          <refNFe>${ch}</refNFe>\n        </NFref>`).join('');
+
+  const crtEmit = dados.emitente.regimeTributario || '1';
   const totalICMS = dados.itens.reduce((acc, item) => acc + ((item.valorTotal * (item.icmsAliquota || 0)) / 100), 0);
   const totalPIS = dados.itens.reduce((acc, item) => acc + ((item.valorTotal * (item.pisAliquota || 0)) / 100), 0);
   const totalCOFINS = dados.itens.reduce((acc, item) => acc + ((item.valorTotal * (item.cofinsAliquota || 0)) / 100), 0);
+  const totalIPIDevol = isDevolucao
+    ? dados.itens.reduce((acc, item) => acc + Number(item.vIPIDevol || 0), 0)
+    : 0;
 
   const qrCodeUrl = isNfce ? gerarQrCodeNfce(chaveAcesso, dados.ambiente, dados.cscId, dados.cscToken) : '';
+
+  const montarBlocoIcms = (csosn?: string) => {
+    const code = (csosn || (isDevolucao && crtEmit !== '3' ? '900' : crtEmit === '3' ? '90' : '102')).trim();
+    if (code === '900') {
+      return `
+            <ICMSSN900>
+              <orig>0</orig>
+              <CSOSN>900</CSOSN>
+            </ICMSSN900>`;
+    }
+    if (code === '500') {
+      return `
+            <ICMSSN500>
+              <orig>0</orig>
+              <CSOSN>500</CSOSN>
+            </ICMSSN500>`;
+    }
+    if (code === '60') {
+      return `
+            <ICMS60>
+              <orig>0</orig>
+              <CST>60</CST>
+            </ICMS60>`;
+    }
+    if (code === '90') {
+      return `
+            <ICMS90>
+              <orig>0</orig>
+              <CST>90</CST>
+            </ICMS90>`;
+    }
+    return `
+            <ICMSSN102>
+              <orig>0</orig>
+              <CSOSN>102</CSOSN>
+            </ICMSSN102>`;
+  };
 
   const itensXml = dados.itens.map((item, idx) => {
     const nItem = idx + 1;
     const ncm = (item.ncm || '87082999').replace(/\D/g, '').padEnd(8, '0').slice(0, 8);
-    const cfop = (item.cfop || (isNfce ? '5102' : '5102')).replace(/\D/g, '');
+    const cest = (item.cest || '').replace(/\D/g, '').slice(0, 7);
+    const cfop = (item.cfop || (isDevolucao ? (idDest === '2' ? '6411' : '5411') : '5102')).replace(/\D/g, '');
+    const vIpiDevol = isDevolucao ? Number(item.vIPIDevol || 0) : 0;
+    const pDevol = item.pDevol ?? 100;
 
     return `
       <det nItem="${nItem}">
@@ -236,7 +314,7 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
           <cProd>${escapeXml(item.codigo || `PRD-${nItem}`)}</cProd>
           <cEAN>SEM GTIN</cEAN>
           <xProd>${escapeXml(item.descricao)}</xProd>
-          <NCM>${ncm}</NCM>
+          <NCM>${ncm}</NCM>${cest ? `\n          <CEST>${cest}</CEST>` : ''}
           <CFOP>${cfop}</CFOP>
           <uCom>${escapeXml(item.unidade || 'UN')}</uCom>
           <qCom>${item.quantidade.toFixed(4)}</qCom>
@@ -249,11 +327,7 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
           <indTot>1</indTot>
         </prod>
         <imposto>
-          <ICMS>
-            <ICMSSN102>
-              <orig>0</orig>
-              <CSOSN>102</CSOSN>
-            </ICMSSN102>
+          <ICMS>${montarBlocoIcms(item.csosn)}
           </ICMS>
           <PIS>
             <PISOutr>
@@ -271,7 +345,13 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
               <vCOFINS>${((item.valorTotal * (item.cofinsAliquota || 0)) / 100).toFixed(2)}</vCOFINS>
             </COFINSOutr>
           </COFINS>
-        </imposto>
+        </imposto>${vIpiDevol > 0 ? `
+        <impostoDevol>
+          <pDevol>${pDevol.toFixed(2)}</pDevol>
+          <IPI>
+            <vIPIDevol>${vIpiDevol.toFixed(2)}</vIPIDevol>
+          </IPI>
+        </impostoDevol>` : ''}
       </det>`;
   }).join('');
 
@@ -282,23 +362,23 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
       <ide>
         <cUF>${cUF}</cUF>
         <cNF>${cNF}</cNF>
-        <natOp>${escapeXml(dados.naturezaOperacao || (isNfce ? 'VENDA AO CONSUMIDOR' : 'VENDA DE MERCADORIA'))}</natOp>
+        <natOp>${escapeXml(dados.naturezaOperacao || (isNfce ? 'VENDA AO CONSUMIDOR' : isDevolucao ? 'DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO COM ST' : 'VENDA DE MERCADORIA'))}</natOp>
         <mod>${mod}</mod>
         <serie>${dados.serie}</serie>
         <nNF>${dados.numero}</nNF>
         <dhEmi>${dataIso}</dhEmi>
         <tpNF>1</tpNF>
-        <idDest>1</idDest>
+        <idDest>${idDest}</idDest>
         <cMunFG>5002704</cMunFG>
         <tpImp>${isNfce ? '4' : '1'}</tpImp>
         <tpEmis>1</tpEmis>
         <cDV>${cDV}</cDV>
         <tpAmb>${tpAmb}</tpAmb>
-        <finNFe>1</finNFe>
-        <indFinal>1</indFinal>
-        <indPres>${isNfce ? '1' : '1'}</indPres>
+        <finNFe>${finalidade}</finNFe>
+        <indFinal>${indFinal}</indFinal>
+        <indPres>${indPres}</indPres>
         <procEmi>0</procEmi>
-        <verProc>PecaFacilPro 2.0</verProc>
+        <verProc>PecaFacilPro 2.0</verProc>${nfRefXml}
       </ide>
       <emit>
         <CNPJ>${cnpjEmitente}</CNPJ>
@@ -316,7 +396,7 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
           <xPais>Brasil</xPais>
         </enderEmit>
         <IE>${(dados.emitente.ie || 'ISENTO').replace(/\D/g, '') || 'ISENTO'}</IE>
-        <CRT>${dados.emitente.regimeTributario || '1'}</CRT>
+        <CRT>${crtEmit}</CRT>
       </emit>
       ${temDestinatario ? `
       <dest>
@@ -334,7 +414,7 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
           <cPais>1058</cPais>
           <xPais>Brasil</xPais>
         </enderDest>` : ''}
-        <indIEDest>9</indIEDest>
+        <indIEDest>${indIEDest}</indIEDest>${ieDestDigitos ? `\n        <IE>${ieDestDigitos}</IE>` : ''}
       </dest>` : ''}
       ${itensXml}
       <total>
@@ -353,7 +433,7 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
           <vDesc>0.00</vDesc>
           <vII>0.00</vII>
           <vIPI>0.00</vIPI>
-          <vIPIDevol>0.00</vIPIDevol>
+          <vIPIDevol>${totalIPIDevol.toFixed(2)}</vIPIDevol>
           <vPIS>${totalPIS.toFixed(2)}</vPIS>
           <vCOFINS>${totalCOFINS.toFixed(2)}</vCOFINS>
           <vOutro>0.00</vOutro>
@@ -369,8 +449,8 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
       </transp>
       <pag>
         <detPag>
-          <tPag>01</tPag>
-          <vPag>${dados.totalVenda.toFixed(2)}</vPag>
+          <tPag>${isDevolucao ? '90' : '01'}</tPag>
+          <vPag>${isDevolucao ? '0.00' : dados.totalVenda.toFixed(2)}</vPag>
         </detPag>
       </pag>
       <infAdic>
@@ -440,6 +520,16 @@ export async function emitirDocumentoFiscal(
   const modelo: ModeloFiscal = dados.modelo || (dados.tipo === 'nfce' ? '65' : '55');
   const tipo: TipoDocumentoFiscal = modelo === '65' ? 'nfce' : 'nfe';
   const isNfce = modelo === '65';
+  const finalidade: FinalidadeNFe = dados.finalidade || 1;
+  const isDevolucao = finalidade === 4;
+
+  const chavesRefEmissao = Array.from(
+    new Set(
+      [...(dados.chavesReferenciadas || []), ...(dados.chaveReferenciada ? [dados.chaveReferenciada] : [])]
+        .map(c => c.replace(/\D/g, ''))
+        .filter(c => c.length === 44)
+    )
+  );
 
   // 1. Validações preliminares obrigatórias
   if (!dados.emitente.cnpj || dados.emitente.cnpj.replace(/\D/g, '').length !== 14) {
@@ -449,10 +539,18 @@ export async function emitirDocumentoFiscal(
     throw new Error('Razão social / Nome da empresa não configurado.');
   }
   if (!isNfce && !dados.destinatario.nome.trim()) {
-    throw new Error('Nome do destinatário (cliente) é obrigatório para emissão de NF-e.');
+    throw new Error('Nome do destinatário é obrigatório para emissão de NF-e.');
   }
   if (!dados.itens || dados.itens.length === 0) {
-    throw new Error('A venda não possui itens para emissão do documento fiscal.');
+    throw new Error('O documento não possui itens para emissão.');
+  }
+  if (isDevolucao) {
+    if (isNfce) {
+      throw new Error('Devolução de mercadoria exige NF-e Modelo 55, não NFC-e.');
+    }
+    if (chavesRefEmissao.length === 0) {
+      throw new Error('NF-e de devolução (CFOP 5411/6411) exige ao menos uma Chave de Acesso referenciada válida de 44 dígitos.');
+    }
   }
 
   // 2. Se houver token da API Focus NFe configurado, envia para a API real
@@ -466,30 +564,53 @@ export async function emitirDocumentoFiscal(
         ? `${endpointPrefix}/nfce?ref=${dados.vendaNumero}`
         : `${endpointPrefix}/nfe?ref=${dados.vendaNumero}`;
 
+      const ieDestDigitos = (dados.destinatario.ie || '').replace(/\D/g, '');
+      const ufEmit = (dados.emitente.uf || 'MS').toUpperCase();
+      const ufDest = (dados.destinatario.uf || ufEmit).toUpperCase();
+      const primeiroCfop = (dados.itens[0]?.cfop || '').replace(/\D/g, '');
+      const localDestino = dados.idDest
+        ? Number(dados.idDest)
+        : (primeiroCfop.startsWith('6') || ufDest !== ufEmit ? 2 : 1);
+
       const payload: any = {
         natureza_operacao: dados.naturezaOperacao,
         data_emissao: dados.dataEmissao.toISOString(),
-        tipo_documento: 1, // 1 = Saída
-        finalidade_emissao: 1, // 1 = Normal
+        tipo_documento: 1, // 1 = Saída (inclusive devolução de compra para fornecedor)
+        finalidade_emissao: finalidade, // 1 = Normal, 4 = Devolução
+        local_destino: localDestino,
+        consumidor_final: Number(dados.indFinal ?? (isDevolucao ? '0' : '1')),
+        presenca_comprador: Number(dados.indPres ?? (isDevolucao ? '9' : '1')),
         cnpj_emitente: dados.emitente.cnpj.replace(/\D/g, ''),
         nome_destinatario: dados.destinatario.nome || 'CONSUMIDOR',
         cpf_destinatario: dados.destinatario.cpfCnpj?.replace(/\D/g, '').length === 11 ? dados.destinatario.cpfCnpj.replace(/\D/g, '') : undefined,
         cnpj_destinatario: dados.destinatario.cpfCnpj?.replace(/\D/g, '').length === 14 ? dados.destinatario.cpfCnpj.replace(/\D/g, '') : undefined,
+        indicador_inscricao_estadual_destinatario: ieDestDigitos ? 1 : Number(dados.destinatario.indIEDest || 9),
+        inscricao_estadual_destinatario: ieDestDigitos || undefined,
+        notas_referenciadas: chavesRefEmissao.length > 0
+          ? chavesRefEmissao.map(chave_nfe => ({ chave_nfe }))
+          : undefined,
         modalidade_frete: dados.freteModalidade,
         valor_frete: dados.freteValor,
         valor_total: dados.totalVenda,
+        informacoes_adicionais_contribuinte: dados.informacoesAdicionais || undefined,
+        formas_pagamento: isDevolucao
+          ? [{ forma_pagamento: '90', valor_pagamento: 0 }]
+          : undefined,
         itens: dados.itens.map((item, idx) => ({
           numero_item: idx + 1,
           codigo_produto: item.codigo || `PRD-${idx + 1}`,
           descricao: item.descricao,
           codigo_ncm: (item.ncm || '87082999').replace(/\D/g, ''),
-          cfop: item.cfop || (isNfce ? '5102' : '5102'),
+          cest: (item.cest || '').replace(/\D/g, '') || undefined,
+          cfop: item.cfop || (isDevolucao ? (localDestino === 2 ? '6411' : '5411') : '5102'),
           unidade_comercial: item.unidade || 'UN',
           quantidade_comercial: item.quantidade,
           valor_unitario_comercial: item.valorUnitario,
           valor_total_bruto: item.valorTotal,
-          icms_situacao_tributaria: '102',
+          icms_situacao_tributaria: item.csosn || (isDevolucao ? '900' : '102'),
           icms_origem: 0,
+          ipi_valor_devolvido: isDevolucao && (item.vIPIDevol || 0) > 0 ? item.vIPIDevol : undefined,
+          percentual_devolvido: isDevolucao && (item.vIPIDevol || 0) > 0 ? (item.pDevol ?? 100) : undefined,
         })),
       };
 
@@ -539,7 +660,9 @@ export async function emitirDocumentoFiscal(
         };
 
         saveVendaNFeRecord(dados.vendaId, resultado);
-        await sincronizarVendaBanco(dados.vendaId, resultado);
+        if (!isDevolucao && !dados.vendaId.startsWith('devolucao-') && !dados.vendaId.startsWith('teste-')) {
+          await sincronizarVendaBanco(dados.vendaId, resultado);
+        }
         return resultado;
       }
     } catch (apiError) {
@@ -573,7 +696,7 @@ export async function emitirDocumentoFiscal(
       destinatario_cnpj: (dados.destinatario.cpfCnpj || '').replace(/\D/g, '') || null,
       data_emissao: hoje,
       valor_total: dados.totalVenda,
-      tipo: 'saida',
+      tipo: dados.tipoRegistro || (isDevolucao ? 'devolucao' : 'saida'),
       status: 'autorizada',
       xml_raw: xml,
     });
@@ -610,7 +733,9 @@ export async function emitirDocumentoFiscal(
   };
 
   saveVendaNFeRecord(dados.vendaId, resultado);
-  await sincronizarVendaBanco(dados.vendaId, resultado);
+  if (!isDevolucao && !dados.vendaId.startsWith('devolucao-') && !dados.vendaId.startsWith('teste-')) {
+    await sincronizarVendaBanco(dados.vendaId, resultado);
+  }
   return resultado;
 }
 

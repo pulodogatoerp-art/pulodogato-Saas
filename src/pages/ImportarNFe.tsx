@@ -4,7 +4,7 @@ import {
   Package, PlusCircle, ArrowUpCircle, Key, DownloadCloud, Search,
   RefreshCw, Copy, CheckCircle2, ShieldCheck, Landmark, Plus, Wrench,
   History, Trash2, Eye, Download, Building2, Calendar, DollarSign,
-  Layers, AlertOctagon, ExternalLink, X
+  Layers, AlertOctagon, ExternalLink, X, RotateCcw
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,6 +12,9 @@ import { useNavigate } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import ProdutoModal, { ProdutoModalData } from '@/components/ProdutoModal';
+import DevolucaoNFeModal from '@/components/DevolucaoNFeModal';
+import DanfeModal from '@/components/DanfeModal';
+import type { NFeResultado, NFeVendaData } from '@/services/nfeService';
 import {
   addDaysIsoDate,
   carregarContasPagar,
@@ -103,6 +106,8 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const [deletandoNotaId, setDeletandoNotaId] = useState<string | null>(null);
   const [showConfirmLimparTudo, setShowConfirmLimparTudo] = useState(false);
   const [limpandoTudo, setLimpandoTudo] = useState(false);
+  const [notaParaDevolucao, setNotaParaDevolucao] = useState<{ aberta: boolean; nota?: any | null }>({ aberta: false });
+  const [danfeDevolucao, setDanfeDevolucao] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
@@ -865,36 +870,36 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
         const novosBoletos: ContaPagarBoleto[] = usarDupsXml
           ? dups.map((dup, idx) => ({
-              id:
-                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                  ? crypto.randomUUID()
-                  : `nfe-dup-${Date.now()}-${idx}`,
-              tipo: 'compra',
-              categoria: 'Mercadoria / Estoque',
-              fornecedor: data.emitenteNome || 'Fornecedor NF-e',
-              numero_nota: data.numero || '',
-              nfe_chave: data.chaveAcesso,
-              descricao: `NF-e Compra Nº ${data.numero} (Dup ${dup.numero})`,
-              parcela_numero: idx + 1,
-              parcela_total: dups.length,
-              valor: dup.valor,
-              data_vencimento: dup.vencimento,
-              data_pagamento: null,
-              status: dup.vencimento < todayIsoDate() ? 'vencido' : 'pendente',
-              linha_digitavel: '',
-              created_at: new Date().toISOString(),
-            }))
+            id:
+              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `nfe-dup-${Date.now()}-${idx}`,
+            tipo: 'compra',
+            categoria: 'Mercadoria / Estoque',
+            fornecedor: data.emitenteNome || 'Fornecedor NF-e',
+            numero_nota: data.numero || '',
+            nfe_chave: data.chaveAcesso,
+            descricao: `NF-e Compra Nº ${data.numero} (Dup ${dup.numero})`,
+            parcela_numero: idx + 1,
+            parcela_total: dups.length,
+            valor: dup.valor,
+            data_vencimento: dup.vencimento,
+            data_pagamento: null,
+            status: dup.vencimento < todayIsoDate() ? 'vencido' : 'pendente',
+            linha_digitavel: '',
+            created_at: new Date().toISOString(),
+          }))
           : gerarParcelasContaPagar({
-              tipo: 'compra',
-              categoria: 'Mercadoria / Estoque',
-              fornecedor: data.emitenteNome || 'Fornecedor NF-e',
-              numero_nota: data.numero || '',
-              nfe_chave: data.chaveAcesso,
-              descricao: `NF-e Compra Nº ${data.numero}`,
-              valorTotal: data.valorTotal,
-              parcelas: qtdParcelas,
-              primeiroVencimento: primeiroVenc,
-            });
+            tipo: 'compra',
+            categoria: 'Mercadoria / Estoque',
+            fornecedor: data.emitenteNome || 'Fornecedor NF-e',
+            numero_nota: data.numero || '',
+            nfe_chave: data.chaveAcesso,
+            descricao: `NF-e Compra Nº ${data.numero}`,
+            valorTotal: data.valorTotal,
+            parcelas: qtdParcelas,
+            primeiroVencimento: primeiroVenc,
+          });
 
         const existentes = await carregarContasPagar();
         const semMesmaChave = data.chaveAcesso
@@ -1377,573 +1382,887 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       {tabPrincipal === 'entrada' && (
         <div className="space-y-6">
           {/* Seletores de Método de Entrada (apenas quando não estiver em preview/done) */}
-      {(status === 'idle' || status === 'parsing' || status === 'error' || status === 'duplicate') && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <button
-              type="button"
-              onClick={() => setMetodo('chave')}
-              className={cn(
-                "p-4 rounded-xl border text-left transition-all",
-                metodo === 'chave'
-                  ? "border-primary bg-primary/10 ring-2 ring-primary/30"
-                  : "border-border bg-card hover:bg-muted/50"
-              )}
-            >
-              <div className="flex items-center gap-2 font-bold text-sm text-foreground">
-                <Key size={18} className="text-primary" />
-                Baixar por Chave de Acesso
-              </div>
-              <p className="text-[11px] text-muted-foreground mt-1.5">
-                Cole a chave de 44 dígitos da nota para baixar diretamente da SEFAZ.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMetodo('dfe_cnpj')}
-              className={cn(
-                "p-4 rounded-xl border text-left transition-all",
-                metodo === 'dfe_cnpj'
-                  ? "border-primary bg-primary/10 ring-2 ring-primary/30"
-                  : "border-border bg-card hover:bg-muted/50"
-              )}
-            >
-              <div className="flex items-center gap-2 font-bold text-sm text-foreground">
-                <DownloadCloud size={18} className="text-primary" />
-                Notas Emitidas Contra CNPJ
-              </div>
-              <p className="text-[11px] text-muted-foreground mt-1.5">
-                Consulte a lista de DF-e recebidos de fornecedores na Receita.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMetodo('upload')}
-              className={cn(
-                "p-4 rounded-xl border text-left transition-all",
-                metodo === 'upload'
-                  ? "border-primary bg-primary/10 ring-2 ring-primary/30"
-                  : "border-border bg-card hover:bg-muted/50"
-              )}
-            >
-              <div className="flex items-center gap-2 font-bold text-sm text-foreground">
-                <Upload size={18} className="text-primary" />
-                Upload de Arquivo XML
-              </div>
-              <p className="text-[11px] text-muted-foreground mt-1.5">
-                Arraste o arquivo .xml da NF-e salvo em seu computador.
-              </p>
-            </button>
-          </div>
-
-          {/* MÉTODO 1: Baixar por Chave de Acesso de 44 dígitos */}
-          {metodo === 'chave' && (
-            <div className="rounded-xl border bg-card p-6 shadow-sm space-y-4 animate-fade-in">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Key size={18} className="text-primary" />
-                  <h2 className="font-semibold text-sm">Chave de Acesso da Nota Fiscal (44 dígitos)</h2>
-                </div>
+          {(status === 'idle' || status === 'parsing' || status === 'error' || status === 'duplicate') && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
-                  onClick={colarChave}
-                  className="text-xs text-primary font-semibold hover:underline flex items-center gap-1"
+                  onClick={() => setMetodo('chave')}
+                  className={cn(
+                    "p-4 rounded-xl border text-left transition-all",
+                    metodo === 'chave'
+                      ? "border-primary bg-primary/10 ring-2 ring-primary/30"
+                      : "border-border bg-card hover:bg-muted/50"
+                  )}
                 >
-                  <Copy size={13} /> Colar da Área de Transferência
+                  <div className="flex items-center gap-2 font-bold text-sm text-foreground">
+                    <Key size={18} className="text-primary" />
+                    Baixar por Chave de Acesso
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1.5">
+                    Cole a chave de 44 dígitos da nota para baixar diretamente da SEFAZ.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMetodo('dfe_cnpj')}
+                  className={cn(
+                    "p-4 rounded-xl border text-left transition-all",
+                    metodo === 'dfe_cnpj'
+                      ? "border-primary bg-primary/10 ring-2 ring-primary/30"
+                      : "border-border bg-card hover:bg-muted/50"
+                  )}
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm text-foreground">
+                    <DownloadCloud size={18} className="text-primary" />
+                    Notas Emitidas Contra CNPJ
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1.5">
+                    Consulte a lista de DF-e recebidos de fornecedores na Receita.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMetodo('upload')}
+                  className={cn(
+                    "p-4 rounded-xl border text-left transition-all",
+                    metodo === 'upload'
+                      ? "border-primary bg-primary/10 ring-2 ring-primary/30"
+                      : "border-border bg-card hover:bg-muted/50"
+                  )}
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm text-foreground">
+                    <Upload size={18} className="text-primary" />
+                    Upload de Arquivo XML
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1.5">
+                    Arraste o arquivo .xml da NF-e salvo em seu computador.
+                  </p>
                 </button>
               </div>
 
-              <div>
-                <input
-                  type="text"
-                  value={chaveInput}
-                  onChange={e => setChaveInput(e.target.value.replace(/\D/g, '').slice(0, 44))}
-                  placeholder="0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000"
-                  maxLength={44}
-                  className="w-full rounded-lg border bg-background px-4 py-3 text-sm font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-primary/40"
-                  autoFocus
-                />
-                <div className="flex items-center justify-between mt-1.5 text-xs">
-                  <span className={cn(
-                    "font-mono font-medium",
-                    chaveInput.length === 44 ? "text-emerald-600" : "text-muted-foreground"
-                  )}>
-                    {chaveInput.length} / 44 dígitos
-                  </span>
-                  {chaveInput.length === 44 && (
-                    <span className={cn(
-                      "font-semibold flex items-center gap-1",
-                      chaveInfo.valida ? "text-emerald-600" : "text-destructive"
-                    )}>
-                      {chaveInfo.valida ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
-                      {chaveInfo.valida ? 'Chave Válida (Dígit. Verificador SEFAZ OK)' : 'Dígito Verificador Inválido'}
-                    </span>
-                  )}
-                </div>
-              </div>
+              {/* MÉTODO 1: Baixar por Chave de Acesso de 44 dígitos */}
+              {metodo === 'chave' && (
+                <div className="rounded-xl border bg-card p-6 shadow-sm space-y-4 animate-fade-in">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Key size={18} className="text-primary" />
+                      <h2 className="font-semibold text-sm">Chave de Acesso da Nota Fiscal (44 dígitos)</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={colarChave}
+                      className="text-xs text-primary font-semibold hover:underline flex items-center gap-1"
+                    >
+                      <Copy size={13} /> Colar da Área de Transferência
+                    </button>
+                  </div>
 
-              {/* Detalhes Decodificados em tempo real */}
-              {chaveInput.length >= 22 && (
-                <div className="rounded-lg border bg-muted/20 p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div>
-                    <span className="text-muted-foreground block text-[10px] uppercase">UF Emitente</span>
-                    <span className="font-semibold text-foreground">{chaveInfo.ufSigla} (cMun {chaveInfo.cUF})</span>
+                    <input
+                      type="text"
+                      value={chaveInput}
+                      onChange={e => setChaveInput(e.target.value.replace(/\D/g, '').slice(0, 44))}
+                      placeholder="0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000"
+                      maxLength={44}
+                      className="w-full rounded-lg border bg-background px-4 py-3 text-sm font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      autoFocus
+                    />
+                    <div className="flex items-center justify-between mt-1.5 text-xs">
+                      <span className={cn(
+                        "font-mono font-medium",
+                        chaveInput.length === 44 ? "text-emerald-600" : "text-muted-foreground"
+                      )}>
+                        {chaveInput.length} / 44 dígitos
+                      </span>
+                      {chaveInput.length === 44 && (
+                        <span className={cn(
+                          "font-semibold flex items-center gap-1",
+                          chaveInfo.valida ? "text-emerald-600" : "text-destructive"
+                        )}>
+                          {chaveInfo.valida ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                          {chaveInfo.valida ? 'Chave Válida (Dígit. Verificador SEFAZ OK)' : 'Dígito Verificador Inválido'}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-muted-foreground block text-[10px] uppercase">Emissão</span>
-                    <span className="font-semibold text-foreground">{chaveInfo.anoMes}</span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground block text-[10px] uppercase">CNPJ Fornecedor</span>
-                    <span className="font-semibold text-foreground font-mono truncate block">{chaveInfo.cnpjEmitente}</span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground block text-[10px] uppercase">Modelo / Série / Nº</span>
-                    <span className="font-semibold text-foreground">Mod {chaveInfo.modelo} · S.{chaveInfo.serie} · Nº {chaveInfo.numero || '—'}</span>
-                  </div>
+
+                  {/* Detalhes Decodificados em tempo real */}
+                  {chaveInput.length >= 22 && (
+                    <div className="rounded-lg border bg-muted/20 p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase">UF Emitente</span>
+                        <span className="font-semibold text-foreground">{chaveInfo.ufSigla} (cMun {chaveInfo.cUF})</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase">Emissão</span>
+                        <span className="font-semibold text-foreground">{chaveInfo.anoMes}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase">CNPJ Fornecedor</span>
+                        <span className="font-semibold text-foreground font-mono truncate block">{chaveInfo.cnpjEmitente}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase">Modelo / Série / Nº</span>
+                        <span className="font-semibold text-foreground">Mod {chaveInfo.modelo} · S.{chaveInfo.serie} · Nº {chaveInfo.numero || '—'}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleBaixarPorChave()}
+                    disabled={chaveInput.length !== 44 || baixandoSefaz}
+                    className="w-full btn-primary py-3 flex items-center justify-center gap-2 rounded-lg font-semibold text-sm shadow-sm transition-all disabled:opacity-50"
+                  >
+                    {baixandoSefaz ? <Loader2 size={16} className="animate-spin" /> : <DownloadCloud size={16} />}
+                    {baixandoSefaz ? 'Consultando e Baixando XML da SEFAZ…' : 'Baixar Nota Fiscal Direto da SEFAZ'}
+                  </button>
+
+                  {status === 'error' && erroSefaz && (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs space-y-3 animate-fade-in">
+                      <div className="flex items-start gap-2.5 text-amber-800 dark:text-amber-300">
+                        <AlertTriangle size={18} className="shrink-0 mt-0.5 text-amber-600" />
+                        <div className="space-y-1">
+                          <p className="font-bold text-sm">XML completo não disponível via chave neste momento</p>
+                          <p className="leading-relaxed">{erroSefaz}</p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { setMetodo('upload'); setErroSefaz(null); setStatus('idle'); }}
+                          className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground font-semibold hover:opacity-90 flex items-center gap-1.5"
+                        >
+                          <Upload size={13} /> Importar via Arquivo .XML
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate('/configuracao-fiscal')}
+                          className="px-3 py-1.5 rounded-lg border bg-background hover:bg-muted font-semibold flex items-center gap-1.5"
+                        >
+                          <Landmark size={13} /> Configurar Token Focus NFe
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => handleBaixarPorChave()}
-                disabled={chaveInput.length !== 44 || baixandoSefaz}
-                className="w-full btn-primary py-3 flex items-center justify-center gap-2 rounded-lg font-semibold text-sm shadow-sm transition-all disabled:opacity-50"
-              >
-                {baixandoSefaz ? <Loader2 size={16} className="animate-spin" /> : <DownloadCloud size={16} />}
-                {baixandoSefaz ? 'Consultando e Baixando XML da SEFAZ…' : 'Baixar Nota Fiscal Direto da SEFAZ'}
-              </button>
+              {/* MÉTODO 2: Notas Emitidas Contra o CNPJ (DFe) + Baixa por Lote */}
+              {metodo === 'dfe_cnpj' && (
+                <div className="rounded-xl border bg-card p-5 sm:p-6 shadow-sm space-y-4 animate-fade-in">
+                  {/* Cabeçalho e Controles NSU / SEFAZ */}
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b pb-4">
+                    <div className="flex items-start gap-2.5">
+                      <DownloadCloud size={20} className="text-primary mt-0.5 shrink-0" />
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="font-semibold text-sm">DF-e: Notas Emitidas por Fornecedores Contra o CNPJ</h2>
+                          <span
+                            className={cn(
+                              'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold',
+                              metaDFe?.ponteLocalDisponivel
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'h-1.5 w-1.5 rounded-full',
+                                metaDFe?.ponteLocalDisponivel ? 'bg-emerald-500' : 'bg-amber-500'
+                              )}
+                            />
+                            {metaDFe?.ponteLocalDisponivel ? 'Ponte Local A1 HTTP/1.1 Online' : 'Ponte Local Offline'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Selecione várias notas na lista abaixo para baixar os XMLs ou dar entrada no estoque em lote.
+                          {metaDFe && (
+                            <span className="ml-2 font-mono text-[11px] text-foreground/80">
+                              · NSU {metaDFe.ultNSU}/{metaDFe.maxNSU}
+                              {metaDFe.ultimaSync &&
+                                ` · Sync ${new Date(metaDFe.ultimaSync).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
 
-              {status === 'error' && erroSefaz && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs space-y-3 animate-fade-in">
-                  <div className="flex items-start gap-2.5 text-amber-800 dark:text-amber-300">
-                    <AlertTriangle size={18} className="shrink-0 mt-0.5 text-amber-600" />
-                    <div className="space-y-1">
-                      <p className="font-bold text-sm">XML completo não disponível via chave neste momento</p>
-                      <p className="leading-relaxed">{erroSefaz}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => carregarNotasDFe({ forcarSefaz: true })}
+                        disabled={carregandoDFe || Boolean(processandoLote)}
+                        className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                      >
+                        <RefreshCw size={13} className={cn(carregandoDFe && 'animate-spin')} />
+                        {carregandoDFe ? 'Consultando SEFAZ…' : 'Consultar SEFAZ'}
+                      </button>
+
+                      {metaDFe?.temMaisPaginas && (
+                        <button
+                          type="button"
+                          onClick={() => carregarNotasDFe({ forcarSefaz: true, ultNSU: metaDFe.ultNSU })}
+                          disabled={carregandoDFe || Boolean(processandoLote)}
+                          className="px-3 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Layers size={13} /> Próximo Lote NSU
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => carregarNotasDFe({ forcarSefaz: true, reiniciarNsu: true })}
+                        disabled={carregandoDFe || Boolean(processandoLote)}
+                        title="Consulta desde NSU 000000000000000 (últimos 90 dias disponíveis na SEFAZ)"
+                        className="px-3 py-1.5 rounded-lg border text-xs font-semibold hover:bg-muted transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <History size={13} /> Reconsultar do Início
+                      </button>
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => { setMetodo('upload'); setErroSefaz(null); setStatus('idle'); }}
-                      className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground font-semibold hover:opacity-90 flex items-center gap-1.5"
-                    >
-                      <Upload size={13} /> Importar via Arquivo .XML
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigate('/configuracao-fiscal')}
-                      className="px-3 py-1.5 rounded-lg border bg-background hover:bg-muted font-semibold flex items-center gap-1.5"
-                    >
-                      <Landmark size={13} /> Configurar Token Focus NFe
-                    </button>
+
+                  {/* Aviso/Status da última consulta SEFAZ */}
+                  {metaDFe?.aviso && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                      <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-600" />
+                      <span>{metaDFe.aviso}</span>
+                    </div>
+                  )}
+
+                  {/* Filtros & Atalhos de Seleção */}
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                    <div className="relative flex-1">
+                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type="text"
+                        value={filtroDFe}
+                        onChange={e => setFiltroDFe(e.target.value)}
+                        placeholder="Filtrar por nº, fornecedor, CNPJ ou chave…"
+                        className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      {([
+                        { id: 'todas', label: `Todas (${listaDFe.length})` },
+                        { id: 'pendentes', label: `Pendentes (${listaDFe.filter(n => !n.importadaNoEstoque).length})` },
+                        { id: 'importadas', label: `Importadas (${listaDFe.filter(n => n.importadaNoEstoque).length})` },
+                      ] as const).map(f => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setFiltroStatusDFe(f.id)}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md font-semibold transition-colors',
+                            filtroStatusDFe === f.id
+                              ? 'bg-primary text-primary-foreground'
+                              : 'bg-muted/60 text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+
+                      {listaDFeFiltrada.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={selecionarPendentesDFe}
+                            className="px-2.5 py-1 rounded-md border text-xs font-semibold hover:bg-muted transition-colors"
+                          >
+                            Selecionar Pendentes
+                          </button>
+                          {selecionadasDFe.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelecionadasDFe(new Set())}
+                              className="px-2.5 py-1 rounded-md border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                            >
+                              Limpar ({selecionadasDFe.size})
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
+
+                  {/* Barra de Ações em Lote */}
+                  {selecionadasDFe.size > 0 && (
+                    <div className="rounded-xl border border-primary/40 bg-primary/5 p-4 space-y-3 animate-fade-in">
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="text-xs sm:text-sm font-bold text-foreground">
+                            {selecionadasDFe.size} nota(s) selecionada(s) · Valor Total:{' '}
+                            <span className="text-primary">
+                              {valorTotalSelecionadasDFe.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                            </span>
+                          </p>
+                          <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
+                            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={manifestarCienciaLote}
+                                onChange={e => setManifestarCienciaLote(e.target.checked)}
+                                className="h-3.5 w-3.5 rounded accent-primary"
+                              />
+                              <span>Manifestar Ciência da Operação (210210) se necessário</span>
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={lancarBoletosLote}
+                                onChange={e => setLancarBoletosLote(e.target.checked)}
+                                className="h-3.5 w-3.5 rounded accent-primary"
+                              />
+                              <span>Lançar boletos no Financeiro ao dar entrada</span>
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={Boolean(processandoLote)}
+                            onClick={() => executarBaixaLote('baixar')}
+                            className="px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <DownloadCloud size={14} /> Baixar XMLs em Lote
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(processandoLote)}
+                            onClick={() => executarBaixaLote('download')}
+                            className="px-3 py-1.5 rounded-lg border bg-background hover:bg-muted text-xs font-semibold transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Download size={14} /> Salvar Arquivos .XML
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(processandoLote)}
+                            onClick={() => executarBaixaLote('importar')}
+                            className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                          >
+                            <Package size={14} /> Baixar + Dar Entrada em Lote
+                          </button>
+                        </div>
+                      </div>
+
+                      {processandoLote && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="flex items-center gap-1.5 font-semibold text-primary">
+                              <Loader2 size={13} className="animate-spin" />
+                              Processando lote: {processandoLote.atual} de {processandoLote.total}…
+                            </span>
+                            {processandoLote.chaveAtual && (
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                Chave …{processandoLote.chaveAtual.slice(-12)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
+                            <div
+                              className="h-full bg-primary transition-all duration-300"
+                              style={{
+                                width: `${Math.min(100, Math.round((processandoLote.atual / Math.max(1, processandoLote.total)) * 100))}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Resumo da Última Operação em Lote */}
+                  {resumoLote && (
+                    <div className="rounded-xl border bg-muted/30 p-3.5 text-xs space-y-2 animate-fade-in">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-foreground flex items-center gap-1.5">
+                          <CheckCircle2 size={15} className="text-emerald-600" />
+                          {resumoLote.acao}: {resumoLote.sucesso} concluída(s) de {resumoLote.total}
+                          {resumoLote.jaImportadas > 0 && ` · ${resumoLote.jaImportadas} já importada(s)`}
+                          {resumoLote.erros.length > 0 && ` · ${resumoLote.erros.length} falha(s)`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setResumoLote(null)}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      {resumoLote.erros.length > 0 && (
+                        <div className="space-y-1 max-h-32 overflow-y-auto pt-1 border-t">
+                          {resumoLote.erros.map((err, i) => (
+                            <p key={`${err.chave}-${i}`} className="text-[11px] text-destructive">
+                              • NF {err.numero || err.chave.slice(-8)}: {err.motivo}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {carregandoDFe ? (
+                    <div className="py-12 text-center text-muted-foreground">
+                      <Loader2 size={24} className="animate-spin mx-auto mb-2 text-primary" />
+                      <p className="text-sm">Consultando notas na SEFAZ (Ambiente Nacional HTTP/1.1)…</p>
+                    </div>
+                  ) : listaDFeFiltrada.length === 0 ? (
+                    <div className="py-12 text-center text-muted-foreground space-y-2">
+                      <CheckCircle2 size={32} className="mx-auto text-emerald-500/60" />
+                      <p className="font-semibold text-foreground text-sm">
+                        {listaDFe.length === 0
+                          ? 'Nenhuma nota encontrada nesta consulta'
+                          : 'Nenhuma nota corresponde aos filtros selecionados'}
+                      </p>
+                      <p className="text-xs max-w-md mx-auto">
+                        Clique em <strong>"Consultar SEFAZ"</strong> (ou <strong>"Reconsultar do Início"</strong>) para sincronizar com o Ambiente Nacional, ou use a aba <strong>"Baixar por Chave de Acesso"</strong>.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th className="w-9">
+                              <input
+                                type="checkbox"
+                                aria-label="Selecionar todas as notas visíveis"
+                                checked={
+                                  listaDFeFiltrada.length > 0 &&
+                                  listaDFeFiltrada.every(n => selecionadasDFe.has(n.chaveAcesso))
+                                }
+                                onChange={selecionarTodasVisiveisDFe}
+                                className="h-4 w-4 rounded accent-primary cursor-pointer"
+                              />
+                            </th>
+                            <th>Nº / Série</th>
+                            <th>Emitente (Fornecedor)</th>
+                            <th>Data</th>
+                            <th>Valor Total</th>
+                            <th>Situação</th>
+                            <th className="text-right">Ações</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {listaDFeFiltrada.map(n => {
+                            const selecionada = selecionadasDFe.has(n.chaveAcesso);
+                            const temXml = Boolean(n.temXmlCompleto || n.temXmlLocal || xmlsEmMemoria[n.chaveAcesso]);
+                            return (
+                              <tr
+                                key={n.chaveAcesso}
+                                className={cn(
+                                  'transition-colors',
+                                  selecionada && 'bg-primary/5'
+                                )}
+                              >
+                                <td>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Selecionar NF ${n.numero}`}
+                                    checked={selecionada}
+                                    onChange={() => toggleSelecionadaDFe(n.chaveAcesso)}
+                                    className="h-4 w-4 rounded accent-primary cursor-pointer"
+                                  />
+                                </td>
+                                <td className="font-mono text-xs font-semibold">
+                                  <div>{n.numero}-{n.serie}</div>
+                                  {n.nsu && (
+                                    <span className="text-[10px] font-normal text-muted-foreground">
+                                      NSU {parseInt(n.nsu, 10) || n.nsu}
+                                    </span>
+                                  )}
+                                </td>
+                                <td>
+                                  <p className="font-medium text-xs">{n.emitenteNome}</p>
+                                  <p className="text-[10px] text-muted-foreground font-mono">
+                                    {formatarCnpj(n.emitenteCnpj)} · …{n.chaveAcesso.slice(-8)}
+                                  </p>
+                                </td>
+                                <td className="text-xs text-muted-foreground">
+                                  {new Date(n.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR')}
+                                </td>
+                                <td className="text-xs font-semibold">
+                                  {n.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                                </td>
+                                <td>
+                                  {n.status === 'cancelada' ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-destructive/15 text-destructive">
+                                      Cancelada
+                                    </span>
+                                  ) : n.importadaNoEstoque ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                                      <CheckCircle2 size={10} /> Importada
+                                    </span>
+                                  ) : temXml ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300">
+                                      XML Pronto
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                      Resumo SEFAZ
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="text-right">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {temXml && (
+                                      <button
+                                        type="button"
+                                        title="Baixar arquivo .XML"
+                                        onClick={async () => {
+                                          const xmlMem = xmlsEmMemoria[n.chaveAcesso] || n.xmlRaw;
+                                          if (xmlMem) {
+                                            dispararDownloadArquivoXml(xmlMem, n.numero, n.chaveAcesso);
+                                          } else {
+                                            try {
+                                              const res = await baixarXmlSefazPorChave({
+                                                chaveAcesso: n.chaveAcesso,
+                                                cnpjDestinatario: cnpjEmpresa,
+                                                ufEmitente: ufEmpresa,
+                                                tokenFocus,
+                                                ambiente: ambienteSefaz,
+                                              });
+                                              setXmlsEmMemoria(prev => ({ ...prev, [n.chaveAcesso]: res.xmlText }));
+                                              dispararDownloadArquivoXml(res.xmlText, n.numero, n.chaveAcesso);
+                                            } catch (err: any) {
+                                              toast({ title: 'Erro ao baixar XML', description: err.message, variant: 'destructive' });
+                                            }
+                                          }
+                                        }}
+                                        className="p-1.5 rounded-md border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                                      >
+                                        <Download size={13} />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(processandoLote) || baixandoSefaz}
+                                      onClick={() => handleBaixarPorChave(n.chaveAcesso)}
+                                      className="px-3 py-1 rounded-md text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 transition-all shadow-sm disabled:opacity-50"
+                                    >
+                                      {temXml ? 'Conferir e Dar Entrada' : 'Baixar e Conferir'}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* MÉTODO 3: Upload tradicional de arquivo(s) XML */}
+              {metodo === 'upload' && (
+                <div className="space-y-4 animate-fade-in">
+                  <div
+                    className={cn(
+                      'rounded-xl border-2 border-dashed p-12 text-center transition-colors cursor-pointer bg-card',
+                      dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50 hover:bg-muted/30'
+                    )}
+                    onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={handleDrop}
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      accept=".xml"
+                      multiple
+                      className="hidden"
+                      onChange={e => e.target.files?.length && handleFiles(e.target.files)}
+                    />
+                    {status === 'parsing' || processandoLote ? (
+                      <Loader2 className="mx-auto h-10 w-10 animate-spin text-primary mb-4" />
+                    ) : (
+                      <Upload className="mx-auto h-10 w-10 text-muted-foreground mb-4" />
+                    )}
+                    <p className="font-semibold text-foreground mb-1">
+                      {processandoLote
+                        ? `Importando XML ${processandoLote.atual} de ${processandoLote.total} (${processandoLote.chaveAtual || ''})…`
+                        : status === 'parsing'
+                          ? 'Processando XML…'
+                          : 'Arraste um ou vários arquivos XML aqui ou clique para selecionar'}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      Suporta XML oficial SEFAZ Layout 4.00 (1 arquivo abre conferência detalhada; 2+ arquivos importam em lote)
+                    </p>
+                  </div>
+
+                  {resumoLote && (
+                    <div className="rounded-xl border bg-muted/30 p-3.5 text-xs space-y-2 animate-fade-in">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-foreground flex items-center gap-1.5">
+                          <CheckCircle2 size={15} className="text-emerald-600" />
+                          {resumoLote.acao}: {resumoLote.sucesso} concluída(s) de {resumoLote.total}
+                          {resumoLote.jaImportadas > 0 && ` · ${resumoLote.jaImportadas} já importada(s)`}
+                          {resumoLote.erros.length > 0 && ` · ${resumoLote.erros.length} falha(s)`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setResumoLote(null)}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      {resumoLote.erros.length > 0 && (
+                        <div className="space-y-1 max-h-32 overflow-y-auto pt-1 border-t">
+                          {resumoLote.erros.map((err, i) => (
+                            <p key={`${err.chave}-${i}`} className="text-[11px] text-destructive">
+                              • {err.numero || err.chave}: {err.motivo}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
 
-          {/* MÉTODO 2: Notas Emitidas Contra o CNPJ (DFe) + Baixa por Lote */}
-          {metodo === 'dfe_cnpj' && (
-            <div className="rounded-xl border bg-card p-5 sm:p-6 shadow-sm space-y-4 animate-fade-in">
-              {/* Cabeçalho e Controles NSU / SEFAZ */}
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b pb-4">
-                <div className="flex items-start gap-2.5">
-                  <DownloadCloud size={20} className="text-primary mt-0.5 shrink-0" />
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="font-semibold text-sm">DF-e: Notas Emitidas por Fornecedores Contra o CNPJ</h2>
-                      <span
-                        className={cn(
-                          'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold',
-                          metaDFe?.ponteLocalDisponivel
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            'h-1.5 w-1.5 rounded-full',
-                            metaDFe?.ponteLocalDisponivel ? 'bg-emerald-500' : 'bg-amber-500'
-                          )}
-                        />
-                        {metaDFe?.ponteLocalDisponivel ? 'Ponte Local A1 HTTP/1.1 Online' : 'Ponte Local Offline'}
-                      </span>
+          {/* Preview dos Produtos e Conferência de Entrada */}
+          {status === 'preview' && nfeData && (
+            <div className="space-y-4 animate-fade-in">
+              <div className="rounded-xl border bg-card p-5 shadow-sm">
+                <div className="flex items-center gap-2 mb-4">
+                  <FileText size={18} className="text-primary" />
+                  <h2 className="font-semibold">Dados da NF-e Recebida</h2>
+                  <span className={cn('ml-auto text-xs font-semibold px-2.5 py-0.5 rounded-full', nfeData.tipo === 'entrada' ? 'badge-green' : 'badge-orange')}>
+                    {nfeData.tipo === 'entrada' ? '↓ Entrada de Mercadoria' : '↑ Saída'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
+                  {[
+                    { label: 'Número da Nota', value: `${nfeData.numero} · Série ${nfeData.serie}` },
+                    { label: 'Data de Emissão', value: new Date(nfeData.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR') },
+                    { label: 'Valor Total', value: nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) },
+                    { label: 'Emitente (Fornecedor)', value: nfeData.emitenteNome },
+                    { label: 'CNPJ do Fornecedor', value: formatarCnpj(nfeData.emitenteCnpj) },
+                    { label: 'Quantidade de Itens', value: `${nfeData.itens.length} produto(s)` },
+                  ].map(({ label, value }) => (
+                    <div key={label}>
+                      <p className="text-xs text-muted-foreground uppercase tracking-wider mb-0.5">{label}</p>
+                      <p className="font-medium truncate">{value}</p>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      Selecione várias notas na lista abaixo para baixar os XMLs ou dar entrada no estoque em lote.
-                      {metaDFe && (
-                        <span className="ml-2 font-mono text-[11px] text-foreground/80">
-                          · NSU {metaDFe.ultNSU}/{metaDFe.maxNSU}
-                          {metaDFe.ultimaSync &&
-                            ` · Sync ${new Date(metaDFe.ultimaSync).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
-                        </span>
-                      )}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => carregarNotasDFe({ forcarSefaz: true })}
-                    disabled={carregandoDFe || Boolean(processandoLote)}
-                    className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-                  >
-                    <RefreshCw size={13} className={cn(carregandoDFe && 'animate-spin')} />
-                    {carregandoDFe ? 'Consultando SEFAZ…' : 'Consultar SEFAZ'}
-                  </button>
-
-                  {metaDFe?.temMaisPaginas && (
-                    <button
-                      type="button"
-                      onClick={() => carregarNotasDFe({ forcarSefaz: true, ultNSU: metaDFe.ultNSU })}
-                      disabled={carregandoDFe || Boolean(processandoLote)}
-                      className="px-3 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Layers size={13} /> Próximo Lote NSU
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => carregarNotasDFe({ forcarSefaz: true, reiniciarNsu: true })}
-                    disabled={carregandoDFe || Boolean(processandoLote)}
-                    title="Consulta desde NSU 000000000000000 (últimos 90 dias disponíveis na SEFAZ)"
-                    className="px-3 py-1.5 rounded-lg border text-xs font-semibold hover:bg-muted transition-colors flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <History size={13} /> Reconsultar do Início
-                  </button>
-                </div>
-              </div>
-
-              {/* Aviso/Status da última consulta SEFAZ */}
-              {metaDFe?.aviso && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-600" />
-                  <span>{metaDFe.aviso}</span>
-                </div>
-              )}
-
-              {/* Filtros & Atalhos de Seleção */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-                <div className="relative flex-1">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                  <input
-                    type="text"
-                    value={filtroDFe}
-                    onChange={e => setFiltroDFe(e.target.value)}
-                    placeholder="Filtrar por nº, fornecedor, CNPJ ou chave…"
-                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-primary/40"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {([
-                    { id: 'todas', label: `Todas (${listaDFe.length})` },
-                    { id: 'pendentes', label: `Pendentes (${listaDFe.filter(n => !n.importadaNoEstoque).length})` },
-                    { id: 'importadas', label: `Importadas (${listaDFe.filter(n => n.importadaNoEstoque).length})` },
-                  ] as const).map(f => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setFiltroStatusDFe(f.id)}
-                      className={cn(
-                        'px-2.5 py-1 rounded-md font-semibold transition-colors',
-                        filtroStatusDFe === f.id
-                          ? 'bg-primary text-primary-foreground'
-                          : 'bg-muted/60 text-muted-foreground hover:text-foreground'
-                      )}
-                    >
-                      {f.label}
-                    </button>
                   ))}
-
-                  {listaDFeFiltrada.length > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={selecionarPendentesDFe}
-                        className="px-2.5 py-1 rounded-md border text-xs font-semibold hover:bg-muted transition-colors"
-                      >
-                        Selecionar Pendentes
-                      </button>
-                      {selecionadasDFe.size > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setSelecionadasDFe(new Set())}
-                          className="px-2.5 py-1 rounded-md border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                        >
-                          Limpar ({selecionadasDFe.size})
-                        </button>
-                      )}
-                    </>
-                  )}
+                </div>
+                <div className="mt-3 pt-3 border-t space-y-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs bg-muted/25 rounded-lg p-2.5">
+                    <div>
+                      <span className="text-[10px] uppercase text-muted-foreground block">Produtos</span>
+                      <span className="font-semibold">{nfeData.vProdTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-muted-foreground block">Frete</span>
+                      <span className="font-semibold">{nfeData.vFreteTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-muted-foreground block">ICMS-ST</span>
+                      <span className="font-semibold">{nfeData.vSTTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-muted-foreground block">IPI</span>
+                      <span className="font-semibold">{nfeData.vIPITotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-muted-foreground block">Desconto</span>
+                      <span className="font-semibold text-amber-600">-{nfeData.vDescTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-muted-foreground block">Total NF-e</span>
+                      <span className="font-bold text-emerald-600">{nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground font-mono break-all">
+                    Chave: {formatarChave44(nfeData.chaveAcesso)}
+                    {nfeData.nProt && ` · Prot: ${nfeData.nProt}`}
+                    {nfeData.transportadoraNome && ` · Transp: ${nfeData.transportadoraNome}`}
+                  </p>
                 </div>
               </div>
 
-              {/* Barra de Ações em Lote */}
-              {selecionadasDFe.size > 0 && (
-                <div className="rounded-xl border border-primary/40 bg-primary/5 p-4 space-y-3 animate-fade-in">
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="space-y-1">
-                      <p className="text-xs sm:text-sm font-bold text-foreground">
-                        {selecionadasDFe.size} nota(s) selecionada(s) · Valor Total:{' '}
-                        <span className="text-primary">
-                          {valorTotalSelecionadasDFe.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                        </span>
-                      </p>
-                      <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
-                        <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={manifestarCienciaLote}
-                            onChange={e => setManifestarCienciaLote(e.target.checked)}
-                            className="h-3.5 w-3.5 rounded accent-primary"
-                          />
-                          <span>Manifestar Ciência da Operação (210210) se necessário</span>
-                        </label>
-                        <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={lancarBoletosLote}
-                            onChange={e => setLancarBoletosLote(e.target.checked)}
-                            className="h-3.5 w-3.5 rounded accent-primary"
-                          />
-                          <span>Lançar boletos no Financeiro ao dar entrada</span>
-                        </label>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={Boolean(processandoLote)}
-                        onClick={() => executarBaixaLote('baixar')}
-                        className="px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 transition-colors flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        <DownloadCloud size={14} /> Baixar XMLs em Lote
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(processandoLote)}
-                        onClick={() => executarBaixaLote('download')}
-                        className="px-3 py-1.5 rounded-lg border bg-background hover:bg-muted text-xs font-semibold transition-colors flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        <Download size={14} /> Salvar Arquivos .XML
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(processandoLote)}
-                        onClick={() => executarBaixaLote('importar')}
-                        className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-                      >
-                        <Package size={14} /> Baixar + Dar Entrada em Lote
-                      </button>
-                    </div>
-                  </div>
-
-                  {processandoLote && (
-                    <div className="space-y-1.5 pt-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="flex items-center gap-1.5 font-semibold text-primary">
-                          <Loader2 size={13} className="animate-spin" />
-                          Processando lote: {processandoLote.atual} de {processandoLote.total}…
-                        </span>
-                        {processandoLote.chaveAtual && (
-                          <span className="font-mono text-[10px] text-muted-foreground">
-                            Chave …{processandoLote.chaveAtual.slice(-12)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
-                        <div
-                          className="h-full bg-primary transition-all duration-300"
-                          style={{
-                            width: `${Math.min(100, Math.round((processandoLote.atual / Math.max(1, processandoLote.total)) * 100))}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Resumo da Última Operação em Lote */}
-              {resumoLote && (
-                <div className="rounded-xl border bg-muted/30 p-3.5 text-xs space-y-2 animate-fade-in">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-foreground flex items-center gap-1.5">
-                      <CheckCircle2 size={15} className="text-emerald-600" />
-                      {resumoLote.acao}: {resumoLote.sucesso} concluída(s) de {resumoLote.total}
-                      {resumoLote.jaImportadas > 0 && ` · ${resumoLote.jaImportadas} já importada(s)`}
-                      {resumoLote.erros.length > 0 && ` · ${resumoLote.erros.length} falha(s)`}
+              {/* Aviso sobre produtos não cadastrados */}
+              {acoes.some(a => a.acao === 'criar') && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs animate-fade-in">
+                  <div className="flex items-center gap-2.5 text-amber-800 dark:text-amber-300">
+                    <AlertTriangle size={18} className="shrink-0 text-amber-600" />
+                    <span>
+                      Existem <strong>{acoes.filter(a => a.acao === 'criar').length} produto(s) novo(s)</strong> nesta nota fiscal. <strong>Não é necessário criar o item antes:</strong> ao clicar em <em>"Confirmar e Dar Entrada no Estoque"</em> eles serão criados e somados automaticamente, ou clique no botão ao lado para já preencher a <strong>compatibilidade veicular e preço</strong> na própria entrada da nota.
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setResumoLote(null)}
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      <X size={14} />
-                    </button>
                   </div>
-                  {resumoLote.erros.length > 0 && (
-                    <div className="space-y-1 max-h-32 overflow-y-auto pt-1 border-t">
-                      {resumoLote.erros.map((err, i) => (
-                        <p key={`${err.chave}-${i}`} className="text-[11px] text-destructive">
-                          • NF {err.numero || err.chave.slice(-8)}: {err.motivo}
-                        </p>
-                      ))}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const primeiroNovo = nfeData.itens.findIndex((_, i) => acoes[i]?.acao === 'criar');
+                      if (primeiroNovo >= 0) {
+                        setItemParaCadastrar({ item: nfeData.itens[primeiroNovo], index: primeiroNovo });
+                      }
+                    }}
+                    className="shrink-0 px-3.5 py-2 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition-colors flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Plus size={14} /> Cadastrar Novo na Nota
+                  </button>
                 </div>
               )}
 
-              {carregandoDFe ? (
-                <div className="py-12 text-center text-muted-foreground">
-                  <Loader2 size={24} className="animate-spin mx-auto mb-2 text-primary" />
-                  <p className="text-sm">Consultando notas na SEFAZ (Ambiente Nacional HTTP/1.1)…</p>
+              {/* Lista de Produtos da Nota */}
+              <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 border-b flex flex-wrap items-center gap-2">
+                  <Package size={16} className="text-primary" />
+                  <h3 className="font-semibold text-sm">Produtos da Nota Fiscal</h3>
+                  {analisando && <Loader2 size={14} className="animate-spin text-muted-foreground ml-auto" />}
+                  {!analisando && (
+                    <div className="ml-auto flex flex-wrap items-center gap-3 text-xs">
+                      {acoes.length > 0 && (
+                        <>
+                          <span className="flex items-center gap-1 text-emerald-600 font-semibold">
+                            <PlusCircle size={13} /> {acoes.filter(a => a.acao === 'criar').length} criar na entrada
+                          </span>
+                          <span className="flex items-center gap-1 text-blue-600 font-semibold">
+                            <ArrowUpCircle size={13} /> {acoes.filter(a => a.acao === 'atualizar').length} somar ao estoque
+                          </span>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setItemParaCadastrar({
+                            item: {
+                              nItem: nfeData.itens.length + 1,
+                              cProd: `PRD-${nfeData.numero}-${nfeData.itens.length + 1}`,
+                              xProd: '',
+                              ncm: '',
+                              cfop: '5102',
+                              uCom: 'UN',
+                              qCom: 1,
+                              vUnCom: 0,
+                              vProd: 0,
+                              vDesc: 0,
+                              vFrete: 0,
+                              vSeg: 0,
+                              vOutro: 0,
+                              vICMS: 0,
+                              pICMS: 0,
+                              vICMSST: 0,
+                              pICMSST: 0,
+                              vIPI: 0,
+                              pIPI: 0,
+                              vPIS: 0,
+                              pPIS: 0,
+                              vCOFINS: 0,
+                              pCOFINS: 0,
+                              custoRealTotal: 0,
+                              custoRealUnitario: 0,
+                            },
+                            index: nfeData.itens.length,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-primary/40 bg-primary/10 text-primary font-semibold hover:bg-primary/20 transition-colors"
+                      >
+                        <Plus size={13} /> Criar / Adicionar Item na Nota
+                      </button>
+                    </div>
+                  )}
                 </div>
-              ) : listaDFeFiltrada.length === 0 ? (
-                <div className="py-12 text-center text-muted-foreground space-y-2">
-                  <CheckCircle2 size={32} className="mx-auto text-emerald-500/60" />
-                  <p className="font-semibold text-foreground text-sm">
-                    {listaDFe.length === 0
-                      ? 'Nenhuma nota encontrada nesta consulta'
-                      : 'Nenhuma nota corresponde aos filtros selecionados'}
-                  </p>
-                  <p className="text-xs max-w-md mx-auto">
-                    Clique em <strong>"Consultar SEFAZ"</strong> (ou <strong>"Reconsultar do Início"</strong>) para sincronizar com o Ambiente Nacional, ou use a aba <strong>"Baixar por Chave de Acesso"</strong>.
-                  </p>
-                </div>
-              ) : (
                 <div className="overflow-x-auto">
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th className="w-9">
-                          <input
-                            type="checkbox"
-                            aria-label="Selecionar todas as notas visíveis"
-                            checked={
-                              listaDFeFiltrada.length > 0 &&
-                              listaDFeFiltrada.every(n => selecionadasDFe.has(n.chaveAcesso))
-                            }
-                            onChange={selecionarTodasVisiveisDFe}
-                            className="h-4 w-4 rounded accent-primary cursor-pointer"
-                          />
-                        </th>
-                        <th>Nº / Série</th>
-                        <th>Emitente (Fornecedor)</th>
-                        <th>Data</th>
-                        <th>Valor Total</th>
-                        <th>Situação</th>
-                        <th className="text-right">Ações</th>
+                        <th>Código</th>
+                        <th>Descrição</th>
+                        <th>Un / Qtd</th>
+                        <th>CFOP</th>
+                        <th>Vl. Unit.</th>
+                        <th>Imp. / Frete</th>
+                        <th>Custo Real Unit.</th>
+                        <th>Total Real</th>
+                        <th>Ação no Estoque & Compatibilidade</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {listaDFeFiltrada.map(n => {
-                        const selecionada = selecionadasDFe.has(n.chaveAcesso);
-                        const temXml = Boolean(n.temXmlCompleto || n.temXmlLocal || xmlsEmMemoria[n.chaveAcesso]);
+                      {nfeData.itens.map((it, idx) => {
+                        const acao = acoes[idx];
+                        const extrasItem = it.vFrete + it.vSeg + it.vOutro + it.vIPI + it.vICMSST - it.vDesc;
                         return (
-                          <tr
-                            key={n.chaveAcesso}
-                            className={cn(
-                              'transition-colors',
-                              selecionada && 'bg-primary/5'
-                            )}
-                          >
-                            <td>
-                              <input
-                                type="checkbox"
-                                aria-label={`Selecionar NF ${n.numero}`}
-                                checked={selecionada}
-                                onChange={() => toggleSelecionadaDFe(n.chaveAcesso)}
-                                className="h-4 w-4 rounded accent-primary cursor-pointer"
-                              />
+                          <tr key={idx} className="hover:bg-muted/40 transition-colors">
+                            <td className="font-mono text-xs">
+                              <div>{it.cProd}</div>
+                              {it.cEan && <span className="text-[10px] text-muted-foreground">{it.cEan}</span>}
                             </td>
-                            <td className="font-mono text-xs font-semibold">
-                              <div>{n.numero}-{n.serie}</div>
-                              {n.nsu && (
-                                <span className="text-[10px] font-normal text-muted-foreground">
-                                  NSU {parseInt(n.nsu, 10) || n.nsu}
-                                </span>
-                              )}
+                            <td className="font-medium text-xs max-w-xs truncate" title={it.xProd}>{it.xProd}</td>
+                            <td className="text-xs font-semibold">{it.qCom} {it.uCom || 'UN'}</td>
+                            <td className="font-mono text-xs text-muted-foreground">{it.cfop || '—'}</td>
+                            <td className="text-xs">{it.vUnCom.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
+                            <td className="text-[11px] text-muted-foreground">
+                              {extrasItem !== 0 ? extrasItem.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—'}
                             </td>
-                            <td>
-                              <p className="font-medium text-xs">{n.emitenteNome}</p>
-                              <p className="text-[10px] text-muted-foreground font-mono">
-                                {formatarCnpj(n.emitenteCnpj)} · …{n.chaveAcesso.slice(-8)}
-                              </p>
-                            </td>
-                            <td className="text-xs text-muted-foreground">
-                              {new Date(n.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR')}
+                            <td className="text-xs font-semibold text-emerald-600">
+                              {(it.custoRealUnitario || it.vUnCom).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                             </td>
                             <td className="text-xs font-semibold">
-                              {n.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                              {(it.custoRealTotal || (it.qCom * it.vUnCom)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                             </td>
                             <td>
-                              {n.status === 'cancelada' ? (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-destructive/15 text-destructive">
-                                  Cancelada
-                                </span>
-                              ) : n.importadaNoEstoque ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
-                                  <CheckCircle2 size={10} /> Importada
-                                </span>
-                              ) : temXml ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300">
-                                  XML Pronto
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                  Resumo SEFAZ
-                                </span>
-                              )}
-                            </td>
-                            <td className="text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {temXml && (
+                              {acao?.acao === 'criar' && (
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded">
+                                    <PlusCircle size={11} /> Criar na entrada (+{it.qCom} un)
+                                  </span>
                                   <button
                                     type="button"
-                                    title="Baixar arquivo .XML"
-                                    onClick={async () => {
-                                      const xmlMem = xmlsEmMemoria[n.chaveAcesso] || n.xmlRaw;
-                                      if (xmlMem) {
-                                        dispararDownloadArquivoXml(xmlMem, n.numero, n.chaveAcesso);
-                                      } else {
-                                        try {
-                                          const res = await baixarXmlSefazPorChave({
-                                            chaveAcesso: n.chaveAcesso,
-                                            cnpjDestinatario: cnpjEmpresa,
-                                            ufEmitente: ufEmpresa,
-                                            tokenFocus,
-                                            ambiente: ambienteSefaz,
-                                          });
-                                          setXmlsEmMemoria(prev => ({ ...prev, [n.chaveAcesso]: res.xmlText }));
-                                          dispararDownloadArquivoXml(res.xmlText, n.numero, n.chaveAcesso);
-                                        } catch (err: any) {
-                                          toast({ title: 'Erro ao baixar XML', description: err.message, variant: 'destructive' });
-                                        }
-                                      }
-                                    }}
-                                    className="p-1.5 rounded-md border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                                    onClick={() => setItemParaCadastrar({ item: it, index: idx })}
+                                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold bg-primary text-primary-foreground hover:bg-primary/90 px-2.5 py-1 rounded-md shadow-sm transition-all"
                                   >
-                                    <Download size={13} />
+                                    <Plus size={12} /> Cadastrar com Compatibilidade
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={Boolean(processandoLote) || baixandoSefaz}
-                                  onClick={() => handleBaixarPorChave(n.chaveAcesso)}
-                                  className="px-3 py-1 rounded-md text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 transition-all shadow-sm disabled:opacity-50"
-                                >
-                                  {temXml ? 'Conferir e Dar Entrada' : 'Baixar e Conferir'}
-                                </button>
-                              </div>
+                                </div>
+                              )}
+                              {acao?.acao === 'atualizar' && (
+                                <div className="flex flex-col gap-1 py-0.5">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className={cn(
+                                      "inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded",
+                                      acao.jaCadastradoNesteLote
+                                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                                        : "bg-blue-500/10 text-blue-700 dark:text-blue-400"
+                                    )}>
+                                      {acao.jaCadastradoNesteLote ? <CheckCircle2 size={12} /> : <ArrowUpCircle size={12} />}
+                                      {acao.jaCadastradoNesteLote ? 'Criado & Somado ao Estoque' : 'Já no catálogo (Somar)'}
+                                    </span>
+                                    <span className="text-[11px] text-muted-foreground font-mono">
+                                      Estoque: {acao.estoqueAtual} ➔ <strong className="text-foreground">{acao.estoqueNovo}</strong> (+{it.qCom})
+                                    </span>
+                                    {!acao.jaCadastradoNesteLote && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setItemParaCadastrar({ item: it, index: idx })}
+                                        className="text-[11px] font-semibold text-primary hover:underline"
+                                      >
+                                        Editar item
+                                      </button>
+                                    )}
+                                  </div>
+                                  {acao.aplicacao && (
+                                    <span className="text-[10px] text-muted-foreground truncate max-w-sm" title={acao.aplicacao}>
+                                      🚗 Compatibilidade: {acao.aplicacao}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {acao?.acao === 'ignorar' && (
+                                <span className="text-[11px] text-muted-foreground">Ignorar</span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1951,498 +2270,184 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                     </tbody>
                   </table>
                 </div>
-              )}
-            </div>
-          )}
-
-          {/* MÉTODO 3: Upload tradicional de arquivo(s) XML */}
-          {metodo === 'upload' && (
-            <div className="space-y-4 animate-fade-in">
-              <div
-                className={cn(
-                  'rounded-xl border-2 border-dashed p-12 text-center transition-colors cursor-pointer bg-card',
-                  dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50 hover:bg-muted/30'
-                )}
-                onDragOver={e => { e.preventDefault(); setDragOver(true); }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={handleDrop}
-                onClick={() => fileRef.current?.click()}
-              >
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept=".xml"
-                  multiple
-                  className="hidden"
-                  onChange={e => e.target.files?.length && handleFiles(e.target.files)}
-                />
-                {status === 'parsing' || processandoLote ? (
-                  <Loader2 className="mx-auto h-10 w-10 animate-spin text-primary mb-4" />
-                ) : (
-                  <Upload className="mx-auto h-10 w-10 text-muted-foreground mb-4" />
-                )}
-                <p className="font-semibold text-foreground mb-1">
-                  {processandoLote
-                    ? `Importando XML ${processandoLote.atual} de ${processandoLote.total} (${processandoLote.chaveAtual || ''})…`
-                    : status === 'parsing'
-                      ? 'Processando XML…'
-                      : 'Arraste um ou vários arquivos XML aqui ou clique para selecionar'}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  Suporta XML oficial SEFAZ Layout 4.00 (1 arquivo abre conferência detalhada; 2+ arquivos importam em lote)
-                </p>
               </div>
 
-              {resumoLote && (
-                <div className="rounded-xl border bg-muted/30 p-3.5 text-xs space-y-2 animate-fade-in">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-foreground flex items-center gap-1.5">
-                      <CheckCircle2 size={15} className="text-emerald-600" />
-                      {resumoLote.acao}: {resumoLote.sucesso} concluída(s) de {resumoLote.total}
-                      {resumoLote.jaImportadas > 0 && ` · ${resumoLote.jaImportadas} já importada(s)`}
-                      {resumoLote.erros.length > 0 && ` · ${resumoLote.erros.length} falha(s)`}
+              <div className="rounded-xl border bg-muted/20 p-3.5 space-y-2.5">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={lancarBoletosFinanceiro}
+                    onChange={(e) => setLancarBoletosFinanceiro(e.target.checked)}
+                    className="h-4 w-4 rounded accent-primary"
+                  />
+                  <span className="text-xs sm:text-sm font-bold text-foreground flex items-center gap-1.5">
+                    <DollarSign size={14} className="text-primary" />
+                    Lançar Boletos desta Nota de Compra no Financeiro ({nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})
+                  </span>
+                  {duplicatasXml.length > 0 && (
+                    <span className="ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                      {duplicatasXml.length} duplicata(s) lida(s) do XML
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setResumoLote(null)}
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                  {resumoLote.erros.length > 0 && (
-                    <div className="space-y-1 max-h-32 overflow-y-auto pt-1 border-t">
-                      {resumoLote.erros.map((err, i) => (
-                        <p key={`${err.chave}-${i}`} className="text-[11px] text-destructive">
-                          • {err.numero || err.chave}: {err.motivo}
-                        </p>
-                      ))}
+                  )}
+                </label>
+
+                {lancarBoletosFinanceiro && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                        Qtd. Boletos / Parcelas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={24}
+                        value={qtdBoletosNfe}
+                        onChange={(e) => setQtdBoletosNfe(Math.max(1, Math.min(24, Number(e.target.value) || 1)))}
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                      />
                     </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Preview dos Produtos e Conferência de Entrada */}
-      {status === 'preview' && nfeData && (
-        <div className="space-y-4 animate-fade-in">
-          <div className="rounded-xl border bg-card p-5 shadow-sm">
-            <div className="flex items-center gap-2 mb-4">
-              <FileText size={18} className="text-primary" />
-              <h2 className="font-semibold">Dados da NF-e Recebida</h2>
-              <span className={cn('ml-auto text-xs font-semibold px-2.5 py-0.5 rounded-full', nfeData.tipo === 'entrada' ? 'badge-green' : 'badge-orange')}>
-                {nfeData.tipo === 'entrada' ? '↓ Entrada de Mercadoria' : '↑ Saída'}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
-              {[
-                { label: 'Número da Nota', value: `${nfeData.numero} · Série ${nfeData.serie}` },
-                { label: 'Data de Emissão', value: new Date(nfeData.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR') },
-                { label: 'Valor Total', value: nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) },
-                { label: 'Emitente (Fornecedor)', value: nfeData.emitenteNome },
-                { label: 'CNPJ do Fornecedor', value: formatarCnpj(nfeData.emitenteCnpj) },
-                { label: 'Quantidade de Itens', value: `${nfeData.itens.length} produto(s)` },
-              ].map(({ label, value }) => (
-                <div key={label}>
-                  <p className="text-xs text-muted-foreground uppercase tracking-wider mb-0.5">{label}</p>
-                  <p className="font-medium truncate">{value}</p>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 pt-3 border-t space-y-2">
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs bg-muted/25 rounded-lg p-2.5">
-                <div>
-                  <span className="text-[10px] uppercase text-muted-foreground block">Produtos</span>
-                  <span className="font-semibold">{nfeData.vProdTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] uppercase text-muted-foreground block">Frete</span>
-                  <span className="font-semibold">{nfeData.vFreteTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] uppercase text-muted-foreground block">ICMS-ST</span>
-                  <span className="font-semibold">{nfeData.vSTTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] uppercase text-muted-foreground block">IPI</span>
-                  <span className="font-semibold">{nfeData.vIPITotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] uppercase text-muted-foreground block">Desconto</span>
-                  <span className="font-semibold text-amber-600">-{nfeData.vDescTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] uppercase text-muted-foreground block">Total NF-e</span>
-                  <span className="font-bold text-emerald-600">{nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-                </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                        1º Vencimento
+                      </label>
+                      <input
+                        type="date"
+                        value={primeiroVencimentoNfe}
+                        onChange={(e) => setPrimeiroVencimentoNfe(e.target.value)}
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex items-end text-[11px] text-muted-foreground pb-1">
+                      {duplicatasXml.length > 0 && duplicatasXml.length === qtdBoletosNfe
+                        ? `Vencimentos: ${duplicatasXml.map((d) => new Date(`${d.vencimento}T12:00:00`).toLocaleDateString('pt-BR')).join(', ')}`
+                        : `Será dividido em ${qtdBoletosNfe}x de ${(nfeData.valorTotal / qtdBoletosNfe).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} (a cada 30 dias)`}
+                    </div>
+                  </div>
+                )}
               </div>
-              <p className="text-xs text-muted-foreground font-mono break-all">
-                Chave: {formatarChave44(nfeData.chaveAcesso)}
-                {nfeData.nProt && ` · Prot: ${nfeData.nProt}`}
-                {nfeData.transportadoraNome && ` · Transp: ${nfeData.transportadoraNome}`}
-              </p>
-            </div>
-          </div>
 
-          {/* Aviso sobre produtos não cadastrados */}
-          {acoes.some(a => a.acao === 'criar') && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs animate-fade-in">
-              <div className="flex items-center gap-2.5 text-amber-800 dark:text-amber-300">
-                <AlertTriangle size={18} className="shrink-0 text-amber-600" />
-                <span>
-                  Existem <strong>{acoes.filter(a => a.acao === 'criar').length} produto(s) novo(s)</strong> nesta nota fiscal. <strong>Não é necessário criar o item antes:</strong> ao clicar em <em>"Confirmar e Dar Entrada no Estoque"</em> eles serão criados e somados automaticamente, ou clique no botão ao lado para já preencher a <strong>compatibilidade veicular e preço</strong> na própria entrada da nota.
-                </span>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="px-4 py-2.5 rounded-lg border text-sm font-semibold hover:bg-muted transition-colors"
+                >
+                  Cancelar / Escolher Outra
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleImport(false)}
+                  className="btn-primary px-6 py-2.5 rounded-lg text-sm font-semibold shadow-sm flex items-center gap-2"
+                >
+                  <CheckCircle size={16} /> Confirmar e Dar Entrada no Estoque
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const primeiroNovo = nfeData.itens.findIndex((_, i) => acoes[i]?.acao === 'criar');
-                  if (primeiroNovo >= 0) {
-                    setItemParaCadastrar({ item: nfeData.itens[primeiroNovo], index: primeiroNovo });
-                  }
-                }}
-                className="shrink-0 px-3.5 py-2 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition-colors flex items-center gap-1.5 shadow-sm"
-              >
-                <Plus size={14} /> Cadastrar Novo na Nota
-              </button>
             </div>
           )}
 
-          {/* Lista de Produtos da Nota */}
-          <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
-            <div className="px-5 py-3.5 border-b flex flex-wrap items-center gap-2">
-              <Package size={16} className="text-primary" />
-              <h3 className="font-semibold text-sm">Produtos da Nota Fiscal</h3>
-              {analisando && <Loader2 size={14} className="animate-spin text-muted-foreground ml-auto" />}
-              {!analisando && (
-                <div className="ml-auto flex flex-wrap items-center gap-3 text-xs">
-                  {acoes.length > 0 && (
-                    <>
-                      <span className="flex items-center gap-1 text-emerald-600 font-semibold">
-                        <PlusCircle size={13} /> {acoes.filter(a => a.acao === 'criar').length} criar na entrada
-                      </span>
-                      <span className="flex items-center gap-1 text-blue-600 font-semibold">
-                        <ArrowUpCircle size={13} /> {acoes.filter(a => a.acao === 'atualizar').length} somar ao estoque
-                      </span>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setItemParaCadastrar({
-                        item: {
-                          nItem: nfeData.itens.length + 1,
-                          cProd: `PRD-${nfeData.numero}-${nfeData.itens.length + 1}`,
-                          xProd: '',
-                          ncm: '',
-                          cfop: '5102',
-                          uCom: 'UN',
-                          qCom: 1,
-                          vUnCom: 0,
-                          vProd: 0,
-                          vDesc: 0,
-                          vFrete: 0,
-                          vSeg: 0,
-                          vOutro: 0,
-                          vICMS: 0,
-                          pICMS: 0,
-                          vICMSST: 0,
-                          pICMSST: 0,
-                          vIPI: 0,
-                          pIPI: 0,
-                          vPIS: 0,
-                          pPIS: 0,
-                          vCOFINS: 0,
-                          pCOFINS: 0,
-                          custoRealTotal: 0,
-                          custoRealUnitario: 0,
-                        },
-                        index: nfeData.itens.length,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-primary/40 bg-primary/10 text-primary font-semibold hover:bg-primary/20 transition-colors"
-                  >
-                    <Plus size={13} /> Criar / Adicionar Item na Nota
-                  </button>
-                </div>
-              )}
-            </div>
-            <div className="overflow-x-auto">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Código</th>
-                    <th>Descrição</th>
-                    <th>Un / Qtd</th>
-                    <th>CFOP</th>
-                    <th>Vl. Unit.</th>
-                    <th>Imp. / Frete</th>
-                    <th>Custo Real Unit.</th>
-                    <th>Total Real</th>
-                    <th>Ação no Estoque & Compatibilidade</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {nfeData.itens.map((it, idx) => {
-                    const acao = acoes[idx];
-                    const extrasItem = it.vFrete + it.vSeg + it.vOutro + it.vIPI + it.vICMSST - it.vDesc;
-                    return (
-                      <tr key={idx} className="hover:bg-muted/40 transition-colors">
-                        <td className="font-mono text-xs">
-                          <div>{it.cProd}</div>
-                          {it.cEan && <span className="text-[10px] text-muted-foreground">{it.cEan}</span>}
-                        </td>
-                        <td className="font-medium text-xs max-w-xs truncate" title={it.xProd}>{it.xProd}</td>
-                        <td className="text-xs font-semibold">{it.qCom} {it.uCom || 'UN'}</td>
-                        <td className="font-mono text-xs text-muted-foreground">{it.cfop || '—'}</td>
-                        <td className="text-xs">{it.vUnCom.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
-                        <td className="text-[11px] text-muted-foreground">
-                          {extrasItem !== 0 ? extrasItem.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—'}
-                        </td>
-                        <td className="text-xs font-semibold text-emerald-600">
-                          {(it.custoRealUnitario || it.vUnCom).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                        </td>
-                        <td className="text-xs font-semibold">
-                          {(it.custoRealTotal || (it.qCom * it.vUnCom)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                        </td>
-                        <td>
-                          {acao?.acao === 'criar' && (
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded">
-                                <PlusCircle size={11} /> Criar na entrada (+{it.qCom} un)
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setItemParaCadastrar({ item: it, index: idx })}
-                                className="inline-flex items-center gap-1.5 text-[11px] font-semibold bg-primary text-primary-foreground hover:bg-primary/90 px-2.5 py-1 rounded-md shadow-sm transition-all"
-                              >
-                                <Plus size={12} /> Cadastrar com Compatibilidade
-                              </button>
-                            </div>
-                          )}
-                          {acao?.acao === 'atualizar' && (
-                            <div className="flex flex-col gap-1 py-0.5">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className={cn(
-                                  "inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded",
-                                  acao.jaCadastradoNesteLote
-                                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                                    : "bg-blue-500/10 text-blue-700 dark:text-blue-400"
-                                )}>
-                                  {acao.jaCadastradoNesteLote ? <CheckCircle2 size={12} /> : <ArrowUpCircle size={12} />}
-                                  {acao.jaCadastradoNesteLote ? 'Criado & Somado ao Estoque' : 'Já no catálogo (Somar)'}
-                                </span>
-                                <span className="text-[11px] text-muted-foreground font-mono">
-                                  Estoque: {acao.estoqueAtual} ➔ <strong className="text-foreground">{acao.estoqueNovo}</strong> (+{it.qCom})
-                                </span>
-                                {!acao.jaCadastradoNesteLote && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setItemParaCadastrar({ item: it, index: idx })}
-                                    className="text-[11px] font-semibold text-primary hover:underline"
-                                  >
-                                    Editar item
-                                  </button>
-                                )}
-                              </div>
-                              {acao.aplicacao && (
-                                <span className="text-[10px] text-muted-foreground truncate max-w-sm" title={acao.aplicacao}>
-                                  🚗 Compatibilidade: {acao.aplicacao}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                          {acao?.acao === 'ignorar' && (
-                            <span className="text-[11px] text-muted-foreground">Ignorar</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="rounded-xl border bg-muted/20 p-3.5 space-y-2.5">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={lancarBoletosFinanceiro}
-                onChange={(e) => setLancarBoletosFinanceiro(e.target.checked)}
-                className="h-4 w-4 rounded accent-primary"
-              />
-              <span className="text-xs sm:text-sm font-bold text-foreground flex items-center gap-1.5">
-                <DollarSign size={14} className="text-primary" />
-                Lançar Boletos desta Nota de Compra no Financeiro ({nfeData.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})
-              </span>
-              {duplicatasXml.length > 0 && (
-                <span className="ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
-                  {duplicatasXml.length} duplicata(s) lida(s) do XML
-                </span>
-              )}
-            </label>
-
-            {lancarBoletosFinanceiro && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                    Qtd. Boletos / Parcelas
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={24}
-                    value={qtdBoletosNfe}
-                    onChange={(e) => setQtdBoletosNfe(Math.max(1, Math.min(24, Number(e.target.value) || 1)))}
-                    className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                    1º Vencimento
-                  </label>
-                  <input
-                    type="date"
-                    value={primeiroVencimentoNfe}
-                    onChange={(e) => setPrimeiroVencimentoNfe(e.target.value)}
-                    className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
-                  />
-                </div>
-                <div className="flex items-end text-[11px] text-muted-foreground pb-1">
-                  {duplicatasXml.length > 0 && duplicatasXml.length === qtdBoletosNfe
-                    ? `Vencimentos: ${duplicatasXml.map((d) => new Date(`${d.vencimento}T12:00:00`).toLocaleDateString('pt-BR')).join(', ')}`
-                    : `Será dividido em ${qtdBoletosNfe}x de ${(nfeData.valorTotal / qtdBoletosNfe).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} (a cada 30 dias)`}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex justify-end gap-3 pt-2">
-            <button
-              type="button"
-              onClick={reset}
-              className="px-4 py-2.5 rounded-lg border text-sm font-semibold hover:bg-muted transition-colors"
-            >
-              Cancelar / Escolher Outra
-            </button>
-            <button
-              type="button"
-              onClick={() => handleImport(false)}
-              className="btn-primary px-6 py-2.5 rounded-lg text-sm font-semibold shadow-sm flex items-center gap-2"
-            >
-              <CheckCircle size={16} /> Confirmar e Dar Entrada no Estoque
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Modal de Cadastro de Produto com Compatibilidade Veicular */}
-      {itemParaCadastrar && (
-        <ProdutoModal
-          isMinimized={isModalMinimizado}
-          onMinimize={() => setIsModalMinimizado(true)}
-          onRestore={() => setIsModalMinimizado(false)}
-          produto={{
-            codigo: itemParaCadastrar.item.cProd,
-            codigo_fabrica: itemParaCadastrar.item.cProd,
-            nome: itemParaCadastrar.item.xProd.includes('PECA AUTOMOTIVA RECEBIDA VIA SEFAZ') ? '' : itemParaCadastrar.item.xProd,
-            marca: nfeData?.emitenteNome && !nfeData.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? nfeData.emitenteNome : '',
-            ncm: itemParaCadastrar.item.ncm || '',
-            preco_custo: itemParaCadastrar.item.custoRealUnitario || itemParaCadastrar.item.vUnCom,
-            preco_venda: Math.round((itemParaCadastrar.item.custoRealUnitario || itemParaCadastrar.item.vUnCom) * 1.5 * 100) / 100,
-            markup_percentual: Number(config?.markup_padrao || 50) || 50,
-            quantidade_inicial: Math.max(1, Math.round(Number(itemParaCadastrar.item.qCom || 1))),
-            fornecedor_inicial: nfeData?.emitenteNome && !nfeData.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? nfeData.emitenteNome : '',
-            tipo_veiculo: 'Carro',
-            categoria: 'Geral',
-            aplicacao: '',
-            icms_percentual: itemParaCadastrar.item.pICMS || 0,
-            ipi_percentual: itemParaCadastrar.item.pIPI || 0,
-            pis_percentual: itemParaCadastrar.item.pPIS || 0,
-            cofins_percentual: itemParaCadastrar.item.pCOFINS || 0,
-            estoque_minimo: 1,
-          }}
-          onClose={() => setItemParaCadastrar(null)}
-          onSave={handleSalvarProdutoModal}
-          saving={savingModal}
-          markupPadrao={config?.markup_padrao || '50'}
-          orcamentoLabel={`Importação NF-e ${nfeData?.numero || ''} • Item ${itemParaCadastrar.index + 1}`}
-        />
-      )}
-
-      {/* Status: Concluído */}
-      {status === 'done' && (
-        <div className="rounded-xl border bg-card p-8 text-center space-y-4 shadow-sm animate-fade-in">
-          <div className="h-12 w-12 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center mx-auto">
-            <CheckCircle size={28} />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-foreground">Entrada de Nota Fiscal Realizada com Sucesso!</h2>
-            <p className="text-sm text-muted-foreground mt-1">
-              {importedCount} item(ns) processado(s), lotes de entrada gerados e estoque atualizado.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => navigate('/produtos')}
-              className="btn-primary px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm"
-            >
-              <Package size={16} /> Ver Produtos no Estoque
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                reset();
-                setTabPrincipal('historico');
-                refetchHistorico();
+          {/* Modal de Cadastro de Produto com Compatibilidade Veicular */}
+          {itemParaCadastrar && (
+            <ProdutoModal
+              isMinimized={isModalMinimizado}
+              onMinimize={() => setIsModalMinimizado(true)}
+              onRestore={() => setIsModalMinimizado(false)}
+              produto={{
+                codigo: itemParaCadastrar.item.cProd,
+                codigo_fabrica: itemParaCadastrar.item.cProd,
+                nome: itemParaCadastrar.item.xProd.includes('PECA AUTOMOTIVA RECEBIDA VIA SEFAZ') ? '' : itemParaCadastrar.item.xProd,
+                marca: nfeData?.emitenteNome && !nfeData.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? nfeData.emitenteNome : '',
+                ncm: itemParaCadastrar.item.ncm || '',
+                preco_custo: itemParaCadastrar.item.custoRealUnitario || itemParaCadastrar.item.vUnCom,
+                preco_venda: Math.round((itemParaCadastrar.item.custoRealUnitario || itemParaCadastrar.item.vUnCom) * 1.5 * 100) / 100,
+                markup_percentual: Number(config?.markup_padrao || 50) || 50,
+                quantidade_inicial: Math.max(1, Math.round(Number(itemParaCadastrar.item.qCom || 1))),
+                fornecedor_inicial: nfeData?.emitenteNome && !nfeData.emitenteNome.includes('DISTRIBUIDORA / FORNECEDOR') ? nfeData.emitenteNome : '',
+                tipo_veiculo: 'Carro',
+                categoria: 'Geral',
+                aplicacao: '',
+                icms_percentual: itemParaCadastrar.item.pICMS || 0,
+                ipi_percentual: itemParaCadastrar.item.pIPI || 0,
+                pis_percentual: itemParaCadastrar.item.pPIS || 0,
+                cofins_percentual: itemParaCadastrar.item.pCOFINS || 0,
+                estoque_minimo: 1,
               }}
-              className="px-5 py-2.5 rounded-lg border text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
-            >
-              <History size={16} /> Grade de Custos da Nota
-            </button>
-            <button
-              type="button"
-              onClick={reset}
-              className="px-4 py-2.5 rounded-lg border text-sm font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-            >
-              Importar Outra Nota Fiscal
-            </button>
-          </div>
-        </div>
-      )}
+              onClose={() => setItemParaCadastrar(null)}
+              onSave={handleSalvarProdutoModal}
+              saving={savingModal}
+              markupPadrao={config?.markup_padrao || '50'}
+              orcamentoLabel={`Importação NF-e ${nfeData?.numero || ''} • Item ${itemParaCadastrar.index + 1}`}
+            />
+          )}
 
-      {/* Status: Duplicada */}
-      {status === 'duplicate' && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-6 text-center space-y-3 shadow-sm animate-fade-in">
-          <AlertTriangle size={32} className="mx-auto text-amber-600" />
-          <h2 className="text-lg font-bold text-foreground">Esta NF-e Já Consta no Histórico</h2>
-          <p className="text-sm text-muted-foreground max-w-md mx-auto">
-            A chave de acesso desta nota fiscal já foi registrada anteriormente. Caso os itens ainda não tenham sido somados ao estoque, clique em <strong>Reprocessar e Somar ao Estoque</strong> abaixo.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={reset}
-              className="px-4 py-2 rounded-lg border text-sm font-semibold hover:bg-muted"
-            >
-              Voltar
-            </button>
-            <button
-              type="button"
-              onClick={() => handleImport(true)}
-              className="btn-primary px-5 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm"
-            >
-              <RefreshCw size={15} /> Reprocessar e Somar Itens ao Estoque
-            </button>
-          </div>
+          {/* Status: Concluído */}
+          {status === 'done' && (
+            <div className="rounded-xl border bg-card p-8 text-center space-y-4 shadow-sm animate-fade-in">
+              <div className="h-12 w-12 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center mx-auto">
+                <CheckCircle size={28} />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-foreground">Entrada de Nota Fiscal Realizada com Sucesso!</h2>
+                <p className="text-sm text-muted-foreground mt-1">
+                  {importedCount} item(ns) processado(s), lotes de entrada gerados e estoque atualizado.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('/produtos')}
+                  className="btn-primary px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm"
+                >
+                  <Package size={16} /> Ver Produtos no Estoque
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    reset();
+                    setTabPrincipal('historico');
+                    refetchHistorico();
+                  }}
+                  className="px-5 py-2.5 rounded-lg border text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
+                >
+                  <History size={16} /> Grade de Custos da Nota
+                </button>
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="px-4 py-2.5 rounded-lg border text-sm font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                >
+                  Importar Outra Nota Fiscal
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Status: Duplicada */}
+          {status === 'duplicate' && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-6 text-center space-y-3 shadow-sm animate-fade-in">
+              <AlertTriangle size={32} className="mx-auto text-amber-600" />
+              <h2 className="text-lg font-bold text-foreground">Esta NF-e Já Consta no Histórico</h2>
+              <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                A chave de acesso desta nota fiscal já foi registrada anteriormente. Caso os itens ainda não tenham sido somados ao estoque, clique em <strong>Reprocessar e Somar ao Estoque</strong> abaixo.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="px-4 py-2 rounded-lg border text-sm font-semibold hover:bg-muted"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleImport(true)}
+                  className="btn-primary px-5 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm"
+                >
+                  <RefreshCw size={15} /> Reprocessar e Somar Itens ao Estoque
+                </button>
+              </div>
+            </div>
+          )}
         </div>
-      )}
-      </div>
       )}
 
       {/* ABA 2: Histórico de Notas & Grade de Custos */}
@@ -2500,6 +2505,15 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                 className="w-full pl-9 pr-4 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-primary"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setNotaParaDevolucao({ aberta: true, nota: null })}
+              className="px-3.5 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition-colors text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0"
+            >
+              <RotateCcw size={14} />
+              Emitir NF-e de Devolução (CFOP {config?.['nfe_devolucao_cfop_estadual'] || '5411'})
+            </button>
 
             {totalNotas > 0 && (
               <button
@@ -2595,6 +2609,16 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                         </td>
                         <td className="text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setNotaParaDevolucao({ aberta: true, nota })}
+                              className="px-2.5 py-1 text-xs font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 rounded-md transition-colors flex items-center gap-1"
+                              title="Emitir NF-e de Devolução (CFOP 5411/6411) referenciando esta nota"
+                            >
+                              <RotateCcw size={13} />
+                              Devolver
+                            </button>
+
                             <button
                               type="button"
                               onClick={() => setNotaSelecionadaGrade(nota)}
@@ -2822,6 +2846,28 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal: Emissão de NF-e de Devolução (CFOP 5411 / 6411) */}
+      {notaParaDevolucao.aberta && (
+        <DevolucaoNFeModal
+          notaOrigem={notaParaDevolucao.nota}
+          config={config || {}}
+          onClose={() => setNotaParaDevolucao({ aberta: false })}
+          onEmitida={(dados, resultado) => {
+            setNotaParaDevolucao({ aberta: false });
+            setDanfeDevolucao({ dados, resultado });
+          }}
+        />
+      )}
+
+      {/* DANFE da NF-e de Devolução Emitida */}
+      {danfeDevolucao && (
+        <DanfeModal
+          dados={danfeDevolucao.dados}
+          resultado={danfeDevolucao.resultado}
+          onClose={() => setDanfeDevolucao(null)}
+        />
       )}
     </div>
   );

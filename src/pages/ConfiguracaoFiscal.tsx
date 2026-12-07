@@ -45,6 +45,12 @@ const FISCAL_KEYS = [
   'nfe_natureza_operacao',
   'nfe_cfop_padrao',
   'nfe_cfop_interestadual',
+  // NF-e de Devolução (CFOP 5411 / 6411)
+  'nfe_devolucao_cfop_estadual',
+  'nfe_devolucao_cfop_interestadual',
+  'nfe_devolucao_natureza_operacao',
+  'nfe_devolucao_csosn',
+  'nfe_devolucao_obs_padrao',
   // API Fiscal e DFe
   'nfe_focus_token',
   // Alíquotas
@@ -540,6 +546,68 @@ export default function ConfiguracaoFiscal() {
 
               <div>
                 {renderField("Natureza da Operação Padrão", "nfe_natureza_operacao", "Venda de mercadoria adquirida de terceiros")}
+              </div>
+
+              {/* Devolução de Compra (CFOP 5411 / 6411) */}
+              <div className="pt-4 border-t space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-semibold text-sm text-foreground">
+                      NF-e de Devolução de Compra (Fornecedor · CFOP 5411 / 6411)
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Parâmetros padrão aplicados automaticamente ao emitir NF-e de devolução (finNFe = 4) a partir das notas importadas.
+                    </p>
+                  </div>
+                  <span className="text-xs font-semibold px-2.5 py-1 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono">
+                    finNFe = 4 · tPag = 90
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {renderField("CFOP Devolução Estadual", "nfe_devolucao_cfop_estadual", "5411", "text", "5411 = Devolução compra c/ ST (mesma UF)")}
+                  {renderField("CFOP Devolução Interestadual", "nfe_devolucao_cfop_interestadual", "6411", "text", "6411 = Devolução compra c/ ST (outra UF)")}
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
+                      CSOSN / CST Padrão para Devolução
+                    </label>
+                    <select
+                      value={form['nfe_devolucao_csosn'] || '900'}
+                      onChange={e => update('nfe_devolucao_csosn', e.target.value)}
+                      disabled={!isAdmin}
+                      className="w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-60 font-mono"
+                    >
+                      <option value="900">900 - Simples Nacional: Outros / Devolução (Recomendado)</option>
+                      <option value="500">500 - Simples Nacional: ICMS cobrado anteriormente por ST</option>
+                      <option value="60">60 - Regime Normal: ICMS cobrado anteriormente por ST</option>
+                      <option value="90">90 - Regime Normal: Outras</option>
+                    </select>
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      Utilizado no XML da NF-e de devolução para destacar corretamente ICMS-ST/IPI.
+                    </p>
+                  </div>
+                </div>
+
+                {renderField(
+                  "Natureza da Operação de Devolução",
+                  "nfe_devolucao_natureza_operacao",
+                  "DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO COM ST"
+                )}
+
+                {renderField(
+                  "Observações Padrão (Informações Complementares)",
+                  "nfe_devolucao_obs_padrao",
+                  "Devolucao de compra referente a NF-e informada na chave referenciada."
+                )}
+
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5 text-xs text-muted-foreground space-y-1">
+                  <p className="font-semibold text-amber-700 dark:text-amber-300">
+                    Regras SEFAZ aplicadas automaticamente na devolução CFOP 5411:
+                  </p>
+                  <p>
+                    Finalidade <strong>4 (Devolução de mercadoria)</strong>, exigência obrigatória da <strong>Chave de Acesso referenciada (&lt;NFref&gt;)</strong> da NF-e de compra, indicador <strong>indPres = 9</strong> e pagamento <strong>tPag = 90 (Sem Pagamento)</strong>. Para emitir, acesse <strong>Histórico NF-e → Devolver</strong>.
+                  </p>
+                </div>
               </div>
             </div>
           )}

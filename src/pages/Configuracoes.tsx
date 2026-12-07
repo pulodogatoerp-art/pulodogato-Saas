@@ -43,6 +43,11 @@ const CONFIG_KEYS = [
   'nfe_natureza_operacao', // 'Venda de mercadoria'
   'nfe_cfop_padrao', // '5102'
   'nfe_cfop_interestadual', // '6102'
+  'nfe_devolucao_cfop_estadual', // '5411'
+  'nfe_devolucao_cfop_interestadual', // '6411'
+  'nfe_devolucao_natureza_operacao',
+  'nfe_devolucao_csosn',
+  'nfe_devolucao_obs_padrao',
   'nfe_focus_token',
 ];
 
@@ -365,6 +370,15 @@ export default function Configuracoes() {
 
               <div className="pt-1">
                 {renderField("Natureza da Operação Padrão", "nfe_natureza_operacao", "Venda de mercadoria adquirida de terceiros")}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-border/60">
+                {renderField("CFOP Devolução (Estadual)", "nfe_devolucao_cfop_estadual", "5411")}
+                {renderField("CFOP Devolução (Interestadual)", "nfe_devolucao_cfop_interestadual", "6411")}
+                {renderField("CSOSN Devolução", "nfe_devolucao_csosn", "900")}
+              </div>
+              <div className="pt-1">
+                {renderField("Natureza da Operação (Devolução)", "nfe_devolucao_natureza_operacao", "DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO COM ST")}
               </div>
             </div>
 

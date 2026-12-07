@@ -246,6 +246,11 @@ INSERT INTO public.configuracoes (chave, valor) VALUES
   ('nfe_natureza_operacao', 'Venda de mercadoria adquirida de terceiros'),
   ('nfe_cfop_padrao', '5102'),
   ('nfe_cfop_interestadual', '6102'),
+  ('nfe_devolucao_cfop_estadual', '5411'),
+  ('nfe_devolucao_cfop_interestadual', '6411'),
+  ('nfe_devolucao_natureza_operacao', 'DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO COM ST'),
+  ('nfe_devolucao_csosn', '900'),
+  ('nfe_devolucao_obs_padrao', 'Devolucao de compra referente a NF-e informada na chave referenciada.'),
   ('nfe_focus_token', '')
 ON CONFLICT (chave) DO NOTHING;
 
