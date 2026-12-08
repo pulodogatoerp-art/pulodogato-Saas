@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus, X, Loader2, Calculator, FileText, TrendingUp, TrendingDown,
   Copy, Save, Upload, Link as LinkIcon, Image as ImageIcon, Sparkles, CheckCircle2, Trash2,
@@ -24,7 +25,15 @@ import {
   toggleCaracteristicaNaAplicacao,
 } from '@/lib/vehicle-catalog';
 
-const categoriasDefault = ['Filtros', 'Freios', 'Suspensão', 'Motor', 'Arrefecimento'];
+import {
+  CATEGORIAS_PADRAO,
+  adicionarCategoriaCustom,
+  carregarCategoriasLocais,
+  carregarTodasCategorias,
+  normalizarListaCategorias,
+} from '@/services/categoriasService';
+
+const categoriasDefault = [...CATEGORIAS_PADRAO];
 const tiposVeiculo = ['Carro', 'Moto', 'Pesado', 'Agrícola'];
 
 export interface ProdutoModalData {
@@ -129,13 +138,16 @@ export default function ProdutoModal({
 }: ProdutoModalProps) {
   const { role } = useAuth();
   const isAdmin = role === 'admin';
+  const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const allCategorias = useMemo(() => {
-    const merged = new Set([...categoriasDefault, ...customCategorias]);
-    return Array.from(merged).sort();
-  }, [customCategorias]);
+  const { data: categoriasSistema = [] } = useQuery({
+    queryKey: ['produtos-categorias'],
+    queryFn: carregarTodasCategorias,
+    staleTime: 5 * 60 * 1000,
+  });
 
+  const [localCategorias, setLocalCategorias] = useState<string[]>(() => carregarCategoriasLocais());
   const [showNewCat, setShowNewCat] = useState(false);
   const [newCat, setNewCat] = useState('');
   const [tab, setTab] = useState<'cadastro' | 'calculo'>('cadastro');
@@ -225,6 +237,16 @@ export default function ProdutoModal({
   };
 
   const [form, setForm] = useState(getInitialForm);
+
+  const allCategorias = useMemo(() => {
+    return normalizarListaCategorias(
+      CATEGORIAS_PADRAO,
+      categoriasSistema,
+      customCategorias,
+      localCategorias,
+      form.categoria ? [form.categoria] : undefined,
+    );
+  }, [categoriasSistema, customCategorias, localCategorias, form.categoria]);
 
   useEffect(() => {
     if (produto) {
@@ -418,17 +440,37 @@ export default function ProdutoModal({
     setAplicacaoInfo(`Veículos adicionados (${s.detalhe}).`);
   };
 
-  const handleAddCategory = () => {
-    const trimmed = newCat.trim();
-    if (trimmed && !allCategorias.includes(trimmed)) {
-      allCategorias.push(trimmed);
-      allCategorias.sort();
+  const handleAddCategory = (): string | null => {
+    const trimmed = newCat.trim().replace(/\s+/g, ' ');
+    if (!trimmed) {
+      setShowNewCat(false);
+      return null;
     }
-    if (trimmed) {
-      setForm(f => ({ ...f, categoria: trimmed }));
-    }
+
+    const existentes = normalizarListaCategorias(
+      CATEGORIAS_PADRAO,
+      categoriasSistema,
+      customCategorias,
+      localCategorias,
+    );
+    const jaExiste = existentes.find(c => c.toLowerCase() === trimmed.toLowerCase());
+    const categoriaFinal = jaExiste || trimmed;
+
+    setLocalCategorias(prev => normalizarListaCategorias(prev, [categoriaFinal]));
+    setForm(f => ({ ...f, categoria: categoriaFinal }));
     setNewCat('');
     setShowNewCat(false);
+
+    void adicionarCategoriaCustom(categoriaFinal).then(({ categorias }) => {
+      setLocalCategorias(prev => normalizarListaCategorias(prev, categorias));
+      queryClient.setQueryData(['produtos-categorias'], (old: string[] | undefined) =>
+        normalizarListaCategorias(old, categorias, [categoriaFinal]),
+      );
+      queryClient.invalidateQueries({ queryKey: ['produtos-categorias'] });
+    });
+
+    toast({ title: `Categoria "${categoriaFinal}" selecionada e salva no sistema!` });
+    return categoriaFinal;
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -573,6 +615,8 @@ export default function ProdutoModal({
 
     const codFab = form.codigoFabrica.trim();
     const codPrincipal = produto?.codigo || codFab || `PRD-${Date.now().toString().slice(-6)}`;
+    const categoriaFinal =
+      (showNewCat && newCat.trim() ? handleAddCategory() : null) || form.categoria || categoriasDefault[0];
 
     try {
       localStorage.removeItem(DRAFT_PROD_KEY);
@@ -589,7 +633,7 @@ export default function ProdutoModal({
       preco_venda: parseNum(form.precoVenda),
       markup_percentual: parseNum(form.markup),
       estoque_minimo: Math.max(0, Math.round(parseNum(form.estoqueMinimo))),
-      categoria: form.categoria,
+      categoria: categoriaFinal,
       tipo_veiculo: form.tipoVeiculo,
       localizacao: form.localizacao.trim() || 'Corredor A-Prateleira 01-G-01',
       icms_percentual: parseNum(form.icms),
@@ -977,7 +1021,7 @@ export default function ProdutoModal({
                   onChange={handleChange}
                   className={cn(inputClass, 'flex-1')}
                 >
-                  {allCategorias.map(c => <option key={c}>{c}</option>)}
+                  {allCategorias.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
                 {!showNewCat && (
                   <button
@@ -993,11 +1037,17 @@ export default function ProdutoModal({
               {showNewCat && (
                 <div className="flex gap-1.5 mt-1.5">
                   <input
+                    autoFocus
                     value={newCat}
                     onChange={e => setNewCat(e.target.value)}
                     placeholder="Nova categoria..."
                     className={cn(inputClass, 'flex-1')}
-                    onKeyDown={e => e.key === 'Enter' && handleAddCategory()}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCategory();
+                      }
+                    }}
                   />
                   <button type="button" onClick={handleAddCategory} className="px-2.5 py-1 text-xs font-bold text-white rounded-lg bg-primary">OK</button>
                   <button type="button" onClick={() => setShowNewCat(false)} className="px-2 rounded-lg border text-xs"><X size={12} /></button>

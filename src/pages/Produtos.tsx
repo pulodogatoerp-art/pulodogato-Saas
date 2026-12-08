@@ -11,6 +11,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from '@/hooks/use-toast';
 import ProdutoModal from '@/components/ProdutoModal';
 import { carregarHistoricoCustos, registrarCustoProduto } from '@/services/custoHistoricoService';
+import { carregarTodasCategorias, normalizarListaCategorias } from '@/services/categoriasService';
 import FiltroVeiculoPecas from '@/components/FiltroVeiculoPecas';
 import {
   EMPTY_VEHICLE_FILTER,
@@ -282,11 +283,16 @@ export default function Produtos() {
     },
   });
 
+  const { data: categoriasDisponiveis = [] } = useQuery({
+    queryKey: ['produtos-categorias'],
+    queryFn: carregarTodasCategorias,
+    staleTime: 5 * 60 * 1000,
+  });
+
   const filterCategorias = useMemo(() => {
     const fromProducts = allProdutos.map(p => p.categoria).filter(Boolean);
-    const merged = new Set([...categoriasDefault, ...fromProducts]);
-    return Array.from(merged).sort();
-  }, [allProdutos]);
+    return normalizarListaCategorias(categoriasDefault, categoriasDisponiveis, fromProducts);
+  }, [allProdutos, categoriasDisponiveis]);
 
   const filterMarcas = useMemo(() => {
     const set = new Set(allProdutos.map(p => p.marca).filter(Boolean));

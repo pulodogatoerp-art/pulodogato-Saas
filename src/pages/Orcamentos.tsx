@@ -21,6 +21,7 @@ import DanfeModal from '@/components/DanfeModal';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
 import EtiquetaTransporteModal, { EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
 import { NFeVendaData, NFeResultado, emitirDocumentoFiscal } from '@/services/nfeService';
+import { carregarTodasCategorias } from '@/services/categoriasService';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -529,11 +530,7 @@ export default function Orcamentos() {
 
   const { data: categoriasDisponiveis = [] } = useQuery({
     queryKey: ['produtos-categorias'],
-    queryFn: async () => {
-      const { data } = await (supabase as any).from('produtos').select('categoria');
-      const set = new Set<string>((data ?? []).map((r: any) => r.categoria).filter(Boolean));
-      return Array.from(set).sort() as string[];
-    },
+    queryFn: carregarTodasCategorias,
     staleTime: 5 * 60 * 1000,
   });
 
