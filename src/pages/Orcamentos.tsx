@@ -1001,6 +1001,7 @@ export default function Orcamentos() {
           };
 
           const resultado = await emitirDocumentoFiscal(docData, configFiscal?.['nfe_focus_token']);
+          queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
           setDanfeAtivo({ dados: docData, resultado });
           toast({
             title: isNfce ? `Venda ${dadosVenda.numero} finalizada e NFC-e emitida!` : `Venda ${dadosVenda.numero} finalizada e NF-e emitida!`,

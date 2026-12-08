@@ -501,6 +501,19 @@ export function getVendaNFeRecord(vendaId: string): NFeResultado | null {
   }
 }
 
+export function getAllVendaNFeRecords(): Array<{ vendaId: string; record: NFeResultado }> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const map = JSON.parse(raw) as Record<string, NFeResultado>;
+    return Object.entries(map)
+      .filter(([, record]) => Boolean(record && record.chaveAcesso))
+      .map(([vendaId, record]) => ({ vendaId, record }));
+  } catch {
+    return [];
+  }
+}
+
 export function saveVendaNFeRecord(vendaId: string, record: NFeResultado): void {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -659,6 +672,13 @@ export async function emitirDocumentoFiscal(
           xml: body.caminho_xml_nota_fiscal ? `https://api.focusnfe.com.br${body.caminho_xml_nota_fiscal}` : undefined,
         };
 
+        await registrarDocumentoEmNfeImportadas(
+          dados,
+          chaveAcesso,
+          isNfce,
+          isDevolucao,
+          resultado.xml && resultado.xml.trim().startsWith('<') ? resultado.xml : null,
+        );
         saveVendaNFeRecord(dados.vendaId, resultado);
         if (!isDevolucao && !dados.vendaId.startsWith('devolucao-') && !dados.vendaId.startsWith('teste-')) {
           await sincronizarVendaBanco(dados.vendaId, resultado);
@@ -684,25 +704,8 @@ export async function emitirDocumentoFiscal(
   const xml = gerarXmlNFe(dados, chaveAcesso, protocolo);
   const qrCodeUrl = isNfce ? gerarQrCodeNfce(chaveAcesso, dados.ambiente, dados.cscId, dados.cscToken) : undefined;
 
-  // 4. Salva no banco de dados na tabela nfe_importadas
-  try {
-    const hoje = new Date().toISOString().split('T')[0];
-    await (supabase as any).from('nfe_importadas').insert({
-      chave_acesso: chaveAcesso,
-      numero: String(dados.numero),
-      serie: dados.serie,
-      emitente_cnpj: dados.emitente.cnpj.replace(/\D/g, ''),
-      emitente_nome: dados.emitente.razaoSocial,
-      destinatario_cnpj: (dados.destinatario.cpfCnpj || '').replace(/\D/g, '') || null,
-      data_emissao: hoje,
-      valor_total: dados.totalVenda,
-      tipo: dados.tipoRegistro || (isDevolucao ? 'devolucao' : 'saida'),
-      status: 'autorizada',
-      xml_raw: xml,
-    });
-  } catch (dbErr) {
-    console.warn('Registro em nfe_importadas aviso:', dbErr);
-  }
+  // 4. Salva no banco de dados na tabela nfe_importadas (NF-e emitida, devolução e NFC-e)
+  await registrarDocumentoEmNfeImportadas(dados, chaveAcesso, isNfce, isDevolucao, xml);
 
   // 5. Atualiza o número do próximo documento nas configurações
   try {
@@ -740,6 +743,37 @@ export async function emitirDocumentoFiscal(
 }
 
 // Atualiza a venda diretamente no banco com as informações fiscais
+async function registrarDocumentoEmNfeImportadas(
+  dados: NFeVendaData,
+  chaveAcesso: string,
+  isNfce: boolean,
+  isDevolucao: boolean,
+  xml: string | null,
+) {
+  try {
+    const hoje = new Date().toISOString().split('T')[0];
+    const tipoRegistro = dados.tipoRegistro || (isNfce ? 'nfce' : isDevolucao ? 'devolucao' : 'saida');
+    await (supabase as any).from('nfe_importadas').upsert(
+      {
+        chave_acesso: chaveAcesso,
+        numero: String(dados.numero),
+        serie: dados.serie,
+        emitente_cnpj: dados.emitente.cnpj.replace(/\D/g, ''),
+        emitente_nome: dados.emitente.razaoSocial,
+        destinatario_cnpj: (dados.destinatario.cpfCnpj || '').replace(/\D/g, '') || null,
+        data_emissao: hoje,
+        valor_total: dados.totalVenda,
+        tipo: tipoRegistro,
+        status: 'autorizada',
+        xml_raw: xml,
+      },
+      { onConflict: 'chave_acesso' },
+    );
+  } catch (dbErr) {
+    console.warn('Registro em nfe_importadas aviso:', dbErr);
+  }
+}
+
 async function sincronizarVendaBanco(vendaId: string, resultado: NFeResultado) {
   try {
     await (supabase as any).from('vendas').update({

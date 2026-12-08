@@ -4,7 +4,7 @@ import {
   Package, PlusCircle, ArrowUpCircle, Key, DownloadCloud, Search,
   RefreshCw, Copy, CheckCircle2, ShieldCheck, Landmark, Plus, Wrench,
   History, Trash2, Eye, Download, Building2, Calendar, DollarSign,
-  Layers, AlertOctagon, ExternalLink, X, RotateCcw
+  Layers, AlertOctagon, ExternalLink, X, RotateCcw, Printer, Receipt
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,7 +14,14 @@ import { cn } from '@/lib/utils';
 import ProdutoModal, { ProdutoModalData } from '@/components/ProdutoModal';
 import DevolucaoNFeModal from '@/components/DevolucaoNFeModal';
 import DanfeModal from '@/components/DanfeModal';
-import type { NFeResultado, NFeVendaData } from '@/services/nfeService';
+import DanfeNfceModal from '@/components/DanfeNfceModal';
+import { getAllVendaNFeRecords, type NFeResultado, type NFeVendaData } from '@/services/nfeService';
+import {
+  construirDocumentoParaImpressao,
+  unificarHistoricoFiscal,
+  type CategoriaDocumentoFiscal,
+  type DocumentoFiscalHistorico,
+} from '@/lib/historico-fiscal';
 import {
   addDaysIsoDate,
   carregarContasPagar,
@@ -102,32 +109,20 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
   // Estados do Histórico de Notas e Grade de Custos
   const [filtroHistorico, setFiltroHistorico] = useState('');
+  const [categoriaHistorico, setCategoriaHistorico] = useState<'todos' | CategoriaDocumentoFiscal>('todos');
   const [notaSelecionadaGrade, setNotaSelecionadaGrade] = useState<any | null>(null);
   const [deletandoNotaId, setDeletandoNotaId] = useState<string | null>(null);
   const [showConfirmLimparTudo, setShowConfirmLimparTudo] = useState(false);
   const [limpandoTudo, setLimpandoTudo] = useState(false);
   const [notaParaDevolucao, setNotaParaDevolucao] = useState<{ aberta: boolean; nota?: any | null }>({ aberta: false });
   const [danfeDevolucao, setDanfeDevolucao] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
+  const [cupomVisualizacao, setCupomVisualizacao] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
 
   const MAX_FILE_SIZE_MB = 5;
   const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
-
-  // Consulta histórico de notas fiscais de entrada importadas
-  const { data: historicoNotas = [], isLoading: loadingHistorico, refetch: refetchHistorico } = useQuery({
-    queryKey: ['nfe_importadas'],
-    queryFn: async () => {
-      const { data, error } = await (supabase as any)
-        .from('nfe_importadas')
-        .select('*')
-        .eq('tipo', 'entrada')
-        .order('data_emissao', { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as any[];
-    },
-  });
 
   // Atualiza tab principal caso prop mude
   useEffect(() => {
@@ -144,6 +139,41 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       return map;
     },
   });
+
+  // Consulta todos os documentos fiscais: entradas, NF-e emitidas, devoluções e cupons NFC-e
+  const { data: historicoBruto, isLoading: loadingHistorico, refetch: refetchHistorico } = useQuery({
+    queryKey: ['nfe_importadas'],
+    queryFn: async () => {
+      const { data: nfeRows, error } = await (supabase as any)
+        .from('nfe_importadas')
+        .select('*')
+        .order('data_emissao', { ascending: false });
+      if (error) throw error;
+
+      let vendasRows: any[] = [];
+      try {
+        const { data: vendasData } = await (supabase as any)
+          .from('vendas')
+          .select('id, numero, cliente_nome, total, forma_pagamento, frete_transportadora, frete_valor, created_at, tipo_documento_fiscal, nfe_chave, nfe_numero, nfe_protocolo, nfe_status, nfe_xml')
+          .not('nfe_chave', 'is', null)
+          .order('created_at', { ascending: false });
+        vendasRows = vendasData ?? [];
+      } catch {
+        vendasRows = [];
+      }
+
+      return { nfeRows: nfeRows ?? [], vendasRows };
+    },
+  });
+
+  const historicoNotas: DocumentoFiscalHistorico[] = useMemo(() => {
+    return unificarHistoricoFiscal({
+      nfeImportadas: historicoBruto?.nfeRows ?? [],
+      vendasFiscais: historicoBruto?.vendasRows ?? [],
+      registrosLocais: getAllVendaNFeRecords(),
+      config: config || {},
+    });
+  }, [historicoBruto, config]);
 
   const cnpjEmpresa = config?.['empresa_cnpj'] || '';
   const ufEmpresa = config?.['empresa_uf'] || 'MS';
@@ -1237,21 +1267,31 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     }
   }, [notaSelecionadaGrade]);
 
-  const handleDownloadXml = (nota: any) => {
-    if (!nota?.xml_raw) {
-      toast({ title: 'XML não disponível', description: 'Esta nota não possui o XML bruto armazenado.', variant: 'destructive' });
+  const handleDownloadXml = (nota: Partial<DocumentoFiscalHistorico>) => {
+    if (!nota?.xml_raw || !nota.xml_raw.trim().startsWith('<')) {
+      toast({ title: 'XML não disponível', description: 'Este documento não possui o XML completo armazenado.', variant: 'destructive' });
       return;
     }
+    const prefixo = nota.categoria === 'nfce' ? 'NFCe' : 'NFe';
     const blob = new Blob([nota.xml_raw], { type: 'application/xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `NFe-${nota.numero || 'nota'}-${(nota.chave_acesso || '').slice(-8)}.xml`;
+    a.download = `${prefixo}-${nota.numero || 'nota'}-${(nota.chave_acesso || '').slice(-8)}.xml`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     toast({ title: 'Download iniciado', description: 'Arquivo XML baixado com sucesso.' });
+  };
+
+  const handleAbrirDocumentoFiscal = (nota: DocumentoFiscalHistorico) => {
+    const doc = construirDocumentoParaImpressao(nota, config || {});
+    if (doc.isNfce) {
+      setCupomVisualizacao({ dados: doc.dados, resultado: doc.resultado });
+    } else {
+      setDanfeDevolucao({ dados: doc.dados, resultado: doc.resultado });
+    }
   };
 
   const handleExcluirNota = async (nota: any) => {
@@ -1284,19 +1324,19 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const handleLimparTodoHistorico = async () => {
     setLimpandoTudo(true);
     try {
-      // 1. Remove todos os lotes que possuem chave de nota
+      // 1. Remove lotes vinculados a entradas importadas
       await (supabase as any).from('lotes').delete().not('nfe_chave', 'is', null);
 
-      // 2. Remove todas as notas de nfe_importadas
+      // 2. Remove apenas notas de entrada importadas (preserva NF-e emitidas, devoluções e cupons NFC-e)
       const { error } = await (supabase as any)
         .from('nfe_importadas')
         .delete()
-        .neq('id', '00000000-0000-0000-0000-000000000000');
+        .eq('tipo', 'entrada');
       if (error) throw error;
 
       toast({
-        title: 'Histórico de notas limpo com sucesso!',
-        description: 'Todas as notas importadas e seus lotes foram apagados. Você já pode importar novamente.',
+        title: 'Histórico de entradas limpo!',
+        description: 'Notas de compra e lotes removidos. Notas emitidas, devoluções e cupons foram preservados.',
       });
       setShowConfirmLimparTudo(false);
       refetchHistorico();
@@ -1307,19 +1347,45 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     }
   };
 
+  const contadoresHistorico = useMemo(() => {
+    const counts = {
+      todos: historicoNotas.length,
+      nfe_emitida: 0,
+      devolucao: 0,
+      nfce: 0,
+      entrada: 0,
+    };
+    for (const doc of historicoNotas) {
+      counts[doc.categoria] += 1;
+    }
+    return counts;
+  }, [historicoNotas]);
+
   const notasFiltradas = useMemo(() => {
-    if (!filtroHistorico.trim()) return historicoNotas;
+    const base =
+      categoriaHistorico === 'todos'
+        ? historicoNotas
+        : historicoNotas.filter(n => n.categoria === categoriaHistorico);
+
+    if (!filtroHistorico.trim()) return base;
     const q = filtroHistorico.toLowerCase();
-    return historicoNotas.filter((n: any) =>
+    return base.filter(n =>
       (n.numero || '').toLowerCase().includes(q) ||
       (n.chave_acesso || '').toLowerCase().includes(q) ||
       (n.emitente_nome || '').toLowerCase().includes(q) ||
-      (n.emitente_cnpj || '').toLowerCase().includes(q)
+      (n.emitente_cnpj || '').toLowerCase().includes(q) ||
+      (n.destinatario_nome || '').toLowerCase().includes(q) ||
+      (n.destinatario_cnpj || '').toLowerCase().includes(q)
     );
-  }, [historicoNotas, filtroHistorico]);
+  }, [historicoNotas, categoriaHistorico, filtroHistorico]);
 
-  const totalNotas = historicoNotas.length;
-  const totalValorCompras = historicoNotas.reduce((acc: number, n: any) => acc + Number(n.valor_total || 0), 0);
+  const totalNotas = notasFiltradas.length;
+  const totalEntradas = contadoresHistorico.entrada;
+  const totalEmitidosProprios =
+    contadoresHistorico.nfe_emitida + contadoresHistorico.devolucao + contadoresHistorico.nfce;
+  const totalValorFiltrado = notasFiltradas
+    .filter(n => n.status !== 'cancelada')
+    .reduce((acc, n) => acc + Number(n.valor_total || 0), 0);
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-12">
@@ -2457,9 +2523,11 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="rounded-xl border bg-card p-4 shadow-sm flex items-center justify-between">
               <div>
-                <p className="text-xs text-muted-foreground font-semibold uppercase">Notas Importadas</p>
+                <p className="text-xs text-muted-foreground font-semibold uppercase">Documentos no Filtro</p>
                 <p className="text-2xl font-bold text-foreground mt-1">{totalNotas}</p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">Entradas fiscais registradas</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {totalEmitidosProprios} emitidos/cupons · {totalEntradas} entradas
+                </p>
               </div>
               <div className="h-10 w-10 rounded-full bg-primary/10 text-primary flex items-center justify-center">
                 <FileText size={20} />
@@ -2468,11 +2536,11 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
             <div className="rounded-xl border bg-card p-4 shadow-sm flex items-center justify-between">
               <div>
-                <p className="text-xs text-muted-foreground font-semibold uppercase">Total em Compras</p>
+                <p className="text-xs text-muted-foreground font-semibold uppercase">Total Movimentado</p>
                 <p className="text-2xl font-bold text-emerald-600 mt-1">
-                  {totalValorCompras.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                  {totalValorFiltrado.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                 </p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">Valor faturado das notas</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Documentos autorizados no filtro</p>
               </div>
               <div className="h-10 w-10 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center">
                 <DollarSign size={20} />
@@ -2481,16 +2549,51 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
             <div className="rounded-xl border bg-card p-4 shadow-sm flex items-center justify-between">
               <div>
-                <p className="text-xs text-muted-foreground font-semibold uppercase">Média por Nota</p>
-                <p className="text-2xl font-bold text-blue-600 mt-1">
-                  {(totalNotas > 0 ? totalValorCompras / totalNotas : 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                <p className="text-xs text-muted-foreground font-semibold uppercase">Emitidos por Mim</p>
+                <p className="text-2xl font-bold text-blue-600 mt-1">{totalEmitidosProprios}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {contadoresHistorico.nfe_emitida} NF-e · {contadoresHistorico.devolucao} dev. · {contadoresHistorico.nfce} NFC-e
                 </p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">Ticket médio de compras</p>
               </div>
               <div className="h-10 w-10 rounded-full bg-blue-500/10 text-blue-600 flex items-center justify-center">
                 <Layers size={20} />
               </div>
             </div>
+          </div>
+
+          {/* Filtro por Tipo de Documento */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'todos', label: 'Todos', count: contadoresHistorico.todos },
+                { id: 'nfe_emitida', label: 'NF-e Emitidas', count: contadoresHistorico.nfe_emitida },
+                { id: 'devolucao', label: 'Devoluções', count: contadoresHistorico.devolucao },
+                { id: 'nfce', label: 'Cupons (NFC-e)', count: contadoresHistorico.nfce },
+                { id: 'entrada', label: 'Entradas / Compras', count: contadoresHistorico.entrada },
+              ] as const
+            ).map(pill => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setCategoriaHistorico(pill.id)}
+                className={cn(
+                  'px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors flex items-center gap-1.5',
+                  categoriaHistorico === pill.id
+                    ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                    : 'bg-card text-muted-foreground hover:text-foreground border-border'
+                )}
+              >
+                <span>{pill.label}</span>
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                    categoriaHistorico === pill.id ? 'bg-white/20 text-white' : 'bg-muted text-foreground'
+                  )}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            ))}
           </div>
 
           {/* Barra de Filtros e Ação de Limpar */}
@@ -2501,7 +2604,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                 type="text"
                 value={filtroHistorico}
                 onChange={e => setFiltroHistorico(e.target.value)}
-                placeholder="Buscar por número da nota, chave de 44 dígitos, fornecedor ou CNPJ..."
+                placeholder="Buscar por número, chave de 44 dígitos, cliente, fornecedor ou CNPJ/CPF..."
                 className="w-full pl-9 pr-4 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-primary"
               />
             </div>
@@ -2515,14 +2618,14 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
               Emitir NF-e de Devolução (CFOP {config?.['nfe_devolucao_cfop_estadual'] || '5411'})
             </button>
 
-            {totalNotas > 0 && (
+            {totalEntradas > 0 && (
               <button
                 type="button"
                 onClick={() => setShowConfirmLimparTudo(true)}
                 className="px-3.5 py-2 rounded-lg border border-red-500/40 text-red-600 hover:bg-red-500/10 transition-colors text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0"
               >
                 <Trash2 size={14} />
-                Limpar Todo o Histórico de Notas
+                Limpar Entradas Importadas
               </button>
             )}
           </div>
@@ -2554,8 +2657,8 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>NF-e / Série</th>
-                      <th>Fornecedor / Emitente</th>
+                      <th>Documento / Série</th>
+                      <th>Destinatário / Fornecedor</th>
                       <th>Data Emissão</th>
                       <th>Valor Total</th>
                       <th>Chave de Acesso</th>
@@ -2563,9 +2666,40 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                     </tr>
                   </thead>
                   <tbody>
-                    {notasFiltradas.map((nota: any) => (
+                    {notasFiltradas.map((nota) => {
+                      const ehEntrada = nota.categoria === 'entrada';
+                      const nomeParte = ehEntrada
+                        ? nota.emitente_nome || 'Fornecedor não identificado'
+                        : nota.destinatario_nome || (nota.categoria === 'nfce' ? 'Consumidor Final' : 'Destinatário não identificado');
+                      const docParte = ehEntrada ? nota.emitente_cnpj : nota.destinatario_cnpj;
+
+                      return (
                       <tr key={nota.id} className="hover:bg-muted/40 transition-colors">
                         <td>
+                          <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                            <span
+                              className={cn(
+                                'px-1.5 py-0.5 rounded text-[10px] font-bold uppercase',
+                                nota.categoria === 'nfe_emitida' && 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                                nota.categoria === 'devolucao' && 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+                                nota.categoria === 'nfce' && 'bg-blue-500/15 text-blue-700 dark:text-blue-300',
+                                nota.categoria === 'entrada' && 'bg-slate-500/15 text-slate-700 dark:text-slate-300'
+                              )}
+                            >
+                              {nota.categoria === 'nfe_emitida'
+                                ? 'NF-e Emitida'
+                                : nota.categoria === 'devolucao'
+                                  ? 'Devolução'
+                                  : nota.categoria === 'nfce'
+                                    ? 'Cupom NFC-e'
+                                    : 'Entrada'}
+                            </span>
+                            {nota.status === 'cancelada' && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-red-500/15 text-red-600">
+                                Cancelada
+                              </span>
+                            )}
+                          </div>
                           <div className="font-semibold text-xs text-foreground">
                             Nº {nota.numero}
                           </div>
@@ -2574,11 +2708,11 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                           </div>
                         </td>
                         <td>
-                          <div className="font-medium text-xs text-foreground max-w-xs truncate" title={nota.emitente_nome}>
-                            {nota.emitente_nome || 'Fornecedor não identificado'}
+                          <div className="font-medium text-xs text-foreground max-w-xs truncate" title={nomeParte}>
+                            {nomeParte}
                           </div>
                           <div className="text-[10px] text-muted-foreground font-mono">
-                            {formatarCnpj(nota.emitente_cnpj)}
+                            {docParte ? formatarCnpj(docParte) : ehEntrada ? '—' : 'CPF/CNPJ não informado'}
                           </div>
                         </td>
                         <td className="text-xs">
@@ -2609,27 +2743,51 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                         </td>
                         <td className="text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setNotaParaDevolucao({ aberta: true, nota })}
-                              className="px-2.5 py-1 text-xs font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 rounded-md transition-colors flex items-center gap-1"
-                              title="Emitir NF-e de Devolução (CFOP 5411/6411) referenciando esta nota"
-                            >
-                              <RotateCcw size={13} />
-                              Devolver
-                            </button>
+                            {ehEntrada ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setNotaParaDevolucao({ aberta: true, nota })}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 rounded-md transition-colors flex items-center gap-1"
+                                  title="Emitir NF-e de Devolução (CFOP 5411/6411) referenciando esta nota"
+                                >
+                                  <RotateCcw size={13} />
+                                  Devolver
+                                </button>
 
-                            <button
-                              type="button"
-                              onClick={() => setNotaSelecionadaGrade(nota)}
-                              className="px-2.5 py-1 text-xs font-semibold bg-primary/10 text-primary hover:bg-primary/20 rounded-md transition-colors flex items-center gap-1"
-                              title="Visualizar grade de custos dos produtos da nota"
-                            >
-                              <Eye size={13} />
-                              Grade de Custo
-                            </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setNotaSelecionadaGrade(nota)}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-primary/10 text-primary hover:bg-primary/20 rounded-md transition-colors flex items-center gap-1"
+                                  title="Visualizar grade de custos dos produtos da nota"
+                                >
+                                  <Eye size={13} />
+                                  Grade de Custo
+                                </button>
+                              </>
+                            ) : nota.categoria === 'nfce' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirDocumentoFiscal(nota)}
+                                className="px-2.5 py-1 text-xs font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 rounded-md transition-colors flex items-center gap-1"
+                                title="Visualizar / Imprimir Cupom Fiscal (NFC-e)"
+                              >
+                                <Receipt size={13} />
+                                Ver Cupom
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirDocumentoFiscal(nota)}
+                                className="px-2.5 py-1 text-xs font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 rounded-md transition-colors flex items-center gap-1"
+                                title="Visualizar / Imprimir DANFE da NF-e"
+                              >
+                                <Printer size={13} />
+                                DANFE / Imprimir
+                              </button>
+                            )}
 
-                            {nota.xml_raw && (
+                            {nota.xml_raw && nota.xml_raw.trim().startsWith('<') && (
                               <button
                                 type="button"
                                 onClick={() => handleDownloadXml(nota)}
@@ -2640,19 +2798,21 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                               </button>
                             )}
 
-                            <button
-                              type="button"
-                              onClick={() => handleExcluirNota(nota)}
-                              disabled={deletandoNotaId === nota.id}
-                              className="p-1.5 text-red-500 hover:text-red-700 rounded-md hover:bg-red-500/10 transition-colors disabled:opacity-50"
-                              title="Excluir nota e seus lotes"
-                            >
-                              {deletandoNotaId === nota.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                            </button>
+                            {ehEntrada && nota.origem === 'nfe_importadas' && (
+                              <button
+                                type="button"
+                                onClick={() => handleExcluirNota(nota)}
+                                disabled={deletandoNotaId === nota.id}
+                                className="p-1.5 text-red-500 hover:text-red-700 rounded-md hover:bg-red-500/10 transition-colors disabled:opacity-50"
+                                title="Excluir nota e seus lotes"
+                              >
+                                {deletandoNotaId === nota.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    );})}
                   </tbody>
                 </table>
               </div>
@@ -2817,9 +2977,9 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
               <AlertOctagon size={28} />
             </div>
             <div>
-              <h3 className="text-lg font-bold text-foreground">Excluir Todo o Histórico de Notas?</h3>
+              <h3 className="text-lg font-bold text-foreground">Excluir Todas as Notas de Entrada?</h3>
               <p className="text-xs text-muted-foreground mt-2 leading-relaxed">
-                Esta ação apagará permanentemente todas as <strong>{totalNotas} nota(s) importada(s)</strong> do histórico e removerá os lotes de entrada associados a elas.
+                Esta ação apagará permanentemente as <strong>{totalEntradas} nota(s) de entrada importada(s)</strong> e os lotes de estoque associados. Suas NF-e emitidas, devoluções e cupons NFC-e serão mantidos.
               </p>
               <p className="text-xs font-semibold text-amber-600 mt-2">
                 Use esta opção para limpar registros com valores/itens incorretos e reimportá-las limpas.
@@ -2857,16 +3017,26 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
           onEmitida={(dados, resultado) => {
             setNotaParaDevolucao({ aberta: false });
             setDanfeDevolucao({ dados, resultado });
+            refetchHistorico();
           }}
         />
       )}
 
-      {/* DANFE da NF-e de Devolução Emitida */}
+      {/* DANFE da NF-e Emitida / Devolvida */}
       {danfeDevolucao && (
         <DanfeModal
           dados={danfeDevolucao.dados}
           resultado={danfeDevolucao.resultado}
           onClose={() => setDanfeDevolucao(null)}
+        />
+      )}
+
+      {/* Cupom Fiscal (NFC-e) */}
+      {cupomVisualizacao && (
+        <DanfeNfceModal
+          dados={cupomVisualizacao.dados}
+          resultado={cupomVisualizacao.resultado}
+          onClose={() => setCupomVisualizacao(null)}
         />
       )}
     </div>

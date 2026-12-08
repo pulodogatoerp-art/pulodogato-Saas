@@ -216,6 +216,7 @@ export default function ConfiguracaoFiscal() {
       const resultado = await emitirDocumentoFiscal(docData, form['nfe_focus_token']);
       setForm(prev => ({ ...prev, nfce_proximo_numero: String(numeroAtual + 1) }));
       queryClient.invalidateQueries({ queryKey: ['configuracoes'] });
+      queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
       setNfceTesteModal({ dados: docData, resultado });
       toast({
         title: 'Cupom Fiscal (NFC-e) testado em Homologação!',
