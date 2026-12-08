@@ -7,6 +7,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useAppContext } from '@/components/Layout';
 import { cn } from '@/lib/utils';
 import CertificadoA1 from '@/components/CertificadoA1';
+import CepInput from '@/components/CepInput';
 
 interface ConfigMap {
   [key: string]: string;
@@ -259,7 +260,28 @@ export default function Configuracoes() {
           {renderField("Cidade / Município", "empresa_cidade", "Ex: Campo Grande")}
           <div className="grid grid-cols-2 gap-2">
             {renderField("UF", "empresa_uf", "MS")}
-            {renderField("CEP", "empresa_cep", "79000-000")}
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                CEP
+              </label>
+              <CepInput
+                name="empresa_cep"
+                value={form['empresa_cep'] ?? ''}
+                onChange={cep => update('empresa_cep', cep)}
+                disabled={!isAdmin}
+                onEnderecoEncontrado={end => {
+                  const endMontado = [end.logradouro, end.bairro].filter(Boolean).join(', ');
+                  setForm(prev => ({
+                    ...prev,
+                    empresa_cep: end.cep,
+                    empresa_endereco: endMontado || prev['empresa_endereco'] || '',
+                    empresa_cidade: end.cidade || prev['empresa_cidade'] || '',
+                    empresa_uf: end.uf || prev['empresa_uf'] || '',
+                  }));
+                  setDirty(true);
+                }}
+              />
+            </div>
           </div>
         </div>
       </div>

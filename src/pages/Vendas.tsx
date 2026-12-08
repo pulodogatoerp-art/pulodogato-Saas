@@ -18,6 +18,7 @@ import {
 import DanfeModal from '@/components/DanfeModal';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
 import EtiquetaTransporteModal, { EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
+import CepInput from '@/components/CepInput';
 
 interface VendaDB {
   id: string;
@@ -784,11 +785,22 @@ export default function Vendas() {
                         </div>
                         <div>
                           <label className="block text-xs font-medium mb-1">CEP</label>
-                          <input
-                            type="text"
+                          <CepInput
+                            name="dest_cep"
                             value={destinatarioForm.cep}
-                            onChange={e => setDestinatarioForm(f => ({ ...f, cep: e.target.value }))}
-                            className="w-full rounded-lg border bg-background px-3 py-2 text-sm font-mono"
+                            onChange={cep => setDestinatarioForm(f => ({ ...f, cep }))}
+                            inputClassName="py-2 text-sm font-mono"
+                            onEnderecoEncontrado={end => {
+                              const endMontado = [end.logradouro, end.bairro].filter(Boolean).join(' - ');
+                              setDestinatarioForm(f => ({
+                                ...f,
+                                cep: end.cep,
+                                endereco: endMontado || f.endereco,
+                                bairro: end.bairro || f.bairro,
+                                cidade: end.cidade || f.cidade,
+                                uf: end.uf || f.uf,
+                              }));
+                            }}
                           />
                         </div>
                       </div>

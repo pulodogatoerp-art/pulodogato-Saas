@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { X, Loader2, Minus, Maximize2, User, UserPlus } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import CepInput from '@/components/CepInput';
+import { formatarEnderecoCompleto, type EnderecoPorCep } from '@/services/cepService';
 
 export interface ClienteData {
   id?: string;
@@ -72,6 +74,9 @@ export default function ClienteModal({
   };
 
   const [form, setForm] = useState(getInitialForm);
+  const [cepAux, setCepAux] = useState('');
+  const [numeroAux, setNumeroAux] = useState('');
+  const [ultimoEndCep, setUltimoEndCep] = useState<EnderecoPorCep | null>(null);
 
   // Atualiza form se a prop cliente mudar
   useEffect(() => {
@@ -118,6 +123,24 @@ export default function ClienteModal({
     onClose();
   };
 
+  const handleEnderecoCep = (end: EnderecoPorCep) => {
+    setUltimoEndCep(end);
+    setForm((f: any) => ({
+      ...f,
+      endereco: formatarEnderecoCompleto(end, numeroAux),
+    }));
+  };
+
+  const handleNumeroAuxChange = (novoNumero: string) => {
+    setNumeroAux(novoNumero);
+    if (ultimoEndCep) {
+      setForm((f: any) => ({
+        ...f,
+        endereco: formatarEnderecoCompleto(ultimoEndCep, novoNumero),
+      }));
+    }
+  };
+
   const handleSubmit = async () => {
     if (!form.nome.trim()) {
       toast({ title: 'Nome é obrigatório', variant: 'destructive' });
@@ -125,11 +148,20 @@ export default function ClienteModal({
     }
     setSaving(true);
     try {
+      const payload = {
+        nome: form.nome,
+        cpf_cnpj: form.cpf_cnpj,
+        telefone: form.telefone,
+        whatsapp: form.whatsapp,
+        email: form.email,
+        endereco: form.endereco,
+        observacoes: form.observacoes,
+      };
       let savedData: any = null;
       if (cliente?.id) {
         const { data, error } = await (supabase as any)
           .from('clientes')
-          .update(form)
+          .update(payload)
           .eq('id', cliente.id)
           .select()
           .single();
@@ -139,7 +171,7 @@ export default function ClienteModal({
       } else {
         const { data, error } = await (supabase as any)
           .from('clientes')
-          .insert(form)
+          .insert(payload)
           .select()
           .single();
         if (error) throw error;
@@ -253,28 +285,58 @@ export default function ClienteModal({
         {/* Formulário */}
         <div className="px-6 py-5 grid grid-cols-2 gap-4 overflow-y-auto">
           {fields.map(({ label, name, col, required, type, textarea }) => (
-            <div key={name} className={col === 2 ? 'col-span-2' : ''}>
-              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
-                {label} {required && <span className="text-destructive">*</span>}
-              </label>
-              {textarea ? (
-                <textarea
-                  name={name}
-                  value={(form as any)[name]}
-                  onChange={handleChange}
-                  rows={2}
-                  className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all resize-none"
-                />
-              ) : (
-                <input
-                  name={name}
-                  type={type ?? 'text'}
-                  value={(form as any)[name]}
-                  onChange={handleChange}
-                  className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
-                />
+            <React.Fragment key={name}>
+              {name === 'endereco' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                      CEP (Busca Automática)
+                    </label>
+                    <CepInput
+                      name="cep"
+                      value={cepAux}
+                      onChange={setCepAux}
+                      onEnderecoEncontrado={handleEnderecoCep}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                      Número (Nº)
+                    </label>
+                    <input
+                      name="numero_cep"
+                      type="text"
+                      value={numeroAux}
+                      onChange={e => handleNumeroAuxChange(e.target.value)}
+                      placeholder="Ex: 123 ou S/N"
+                      className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                    />
+                  </div>
+                </>
               )}
-            </div>
+              <div className={col === 2 ? 'col-span-2' : ''}>
+                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                  {label} {required && <span className="text-destructive">*</span>}
+                </label>
+                {textarea ? (
+                  <textarea
+                    name={name}
+                    value={(form as any)[name]}
+                    onChange={handleChange}
+                    rows={2}
+                    className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all resize-none"
+                  />
+                ) : (
+                  <input
+                    name={name}
+                    type={type ?? 'text'}
+                    value={(form as any)[name]}
+                    onChange={handleChange}
+                    className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                  />
+                )}
+              </div>
+            </React.Fragment>
           ))}
         </div>
 

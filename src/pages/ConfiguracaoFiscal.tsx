@@ -11,6 +11,7 @@ import { useAppContext } from '@/components/Layout';
 import { cn } from '@/lib/utils';
 import CertificadoA1 from '@/components/CertificadoA1';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
+import CepInput from '@/components/CepInput';
 import { emitirDocumentoFiscal, NFeVendaData, NFeResultado } from '@/services/nfeService';
 
 const FISCAL_KEYS = [
@@ -413,7 +414,27 @@ export default function ConfiguracaoFiscal() {
                     {renderField("Código IBGE do Município (cMun)", "empresa_cmun", "5002704", "text", "Campo Grande/MS: 5002704")}
                   </div>
                   <div>
-                    {renderField("CEP", "empresa_cep", "79000-000")}
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
+                      CEP (Busca Automática)
+                    </label>
+                    <CepInput
+                      name="empresa_cep"
+                      value={form['empresa_cep'] ?? ''}
+                      onChange={cep => update('empresa_cep', cep)}
+                      disabled={!isAdmin}
+                      onEnderecoEncontrado={end => {
+                        setForm(prev => ({
+                          ...prev,
+                          empresa_cep: end.cep,
+                          empresa_endereco: end.logradouro || prev['empresa_endereco'] || '',
+                          empresa_bairro: end.bairro || prev['empresa_bairro'] || '',
+                          empresa_cidade: end.cidade || prev['empresa_cidade'] || '',
+                          empresa_uf: end.uf || prev['empresa_uf'] || '',
+                          empresa_cmun: end.ibge || prev['empresa_cmun'] || '',
+                        }));
+                        setDirty(true);
+                      }}
+                    />
                   </div>
                   <div>
                     {renderField("Telefone da Loja", "empresa_telefone", "(67) 3333-0000")}

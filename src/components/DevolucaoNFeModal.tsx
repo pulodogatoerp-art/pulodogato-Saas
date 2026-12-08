@@ -12,6 +12,7 @@ import {
   NFeVendaData,
 } from '@/services/nfeService';
 import { parseNFeXML, sanitizarXmlNFe } from '@/lib/nfe-xml-parser';
+import CepInput from '@/components/CepInput';
 
 interface DevolucaoNFeModalProps {
   notaOrigem?: any | null;
@@ -570,11 +571,22 @@ export default function DevolucaoNFeModal({
                 <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
                   CEP
                 </label>
-                <input
-                  type="text"
+                <CepInput
+                  name="forn_cep"
                   value={fornCep}
-                  onChange={e => setFornCep(e.target.value)}
-                  className="w-full rounded-lg border bg-background px-3 py-2 text-xs font-mono"
+                  onChange={setFornCep}
+                  inputClassName="py-2 text-xs font-mono"
+                  onEnderecoEncontrado={end => {
+                    setFornCep(end.cep);
+                    if (end.logradouro) setFornEndereco(end.logradouro);
+                    if (end.bairro) setFornBairro(end.bairro);
+                    if (end.cidade) setFornCidade(end.cidade);
+                    if (end.uf) {
+                      const uf = end.uf.toUpperCase();
+                      setFornUf(uf);
+                      aplicarCfopEmTodos(uf === ufEmpresa ? cfopEstadualCfg : cfopInterestadualCfg);
+                    }
+                  }}
                 />
               </div>
             </div>

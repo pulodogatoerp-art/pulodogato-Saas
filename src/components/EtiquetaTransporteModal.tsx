@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Printer, X, Truck, Package, MapPin, User } from 'lucide-react';
 import logoGAutopecas from '@/assets/logo-g-autopecas.jpg';
 import { formatarChave } from '@/services/nfeService';
+import CepInput from '@/components/CepInput';
 
 export interface EtiquetaTransporteProps {
   dados: {
@@ -201,11 +202,19 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
             </div>
             <div>
               <label className="block font-semibold text-muted-foreground mb-1">CEP</label>
-              <input
+              <CepInput
+                name="dest_cep_etiqueta"
                 value={destCep}
-                onChange={(e) => setDestCep(e.target.value)}
-                placeholder="79000-000"
-                className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs"
+                onChange={setDestCep}
+                inputClassName="px-2.5 py-1.5 text-xs"
+                onEnderecoEncontrado={end => {
+                  setDestCep(end.cep);
+                  const endMontado = [end.logradouro, end.bairro].filter(Boolean).join(', ');
+                  if (endMontado) setDestEnd(endMontado);
+                  if (end.cidade || end.uf) {
+                    setDestCidadeUf([end.cidade, end.uf].filter(Boolean).join(' - '));
+                  }
+                }}
               />
             </div>
           </div>
