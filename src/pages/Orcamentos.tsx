@@ -22,6 +22,12 @@ import DanfeNfceModal from '@/components/DanfeNfceModal';
 import EtiquetaTransporteModal, { EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
 import { NFeVendaData, NFeResultado, emitirDocumentoFiscal } from '@/services/nfeService';
 import { carregarTodasCategorias } from '@/services/categoriasService';
+import {
+  calcularResumoOrcamento,
+  calcularValoresItem,
+  recuperarDescontoItemSalvo,
+  type TipoDescontoItem,
+} from '@/lib/desconto-item';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -35,7 +41,11 @@ interface ProdutoDB {
   preco_venda: number; estoque_total: number;
 }
 interface ItemLocal {
-  produto: ProdutoDB; quantidade: number; preco_unitario: number;
+  produto: ProdutoDB;
+  quantidade: number;
+  preco_unitario: number;
+  descontoTipo?: TipoDescontoItem;
+  descontoValor?: number;
 }
 interface OrcamentoDB {
   id: string; numero: string; cliente_id: string | null; cliente_nome: string; cliente_telefone: string;
@@ -351,29 +361,58 @@ function CupomFiscal({ orcamento, itens, empresa }: {
         <div className="border-t border-dashed border-gray-400 my-1" />
 
         {/* Items */}
-        {itens.map((item, i) => (
-          <div key={item.id} className="mb-1.5">
-            <p className="text-[10px] font-bold">
-              {String(i + 1).padStart(3, '0')}
-              {showCodigo && item.produto_codigo ? ` ${item.produto_codigo}` : ''}
-              {showFabrica && item.produto_codigo_fabrica ? ` · F:${item.produto_codigo_fabrica}` : ''}
-              {showInterno && item.produto_codigo_interno ? ` · I:${item.produto_codigo_interno}` : ''}
-            </p>
-            <p className="text-[10px]">{item.produto_nome}{item.produto_marca ? ` (${item.produto_marca})` : ''}</p>
-            <div className="flex justify-between text-[10px]">
-              <span>{item.quantidade}x {fmt(item.preco_unitario)}</span>
-              <span className="font-bold">{fmt(item.subtotal)}</span>
+        {itens.map((item, i) => {
+          const descInfo = recuperarDescontoItemSalvo(item);
+          return (
+            <div key={item.id} className="mb-1.5">
+              <p className="text-[10px] font-bold">
+                {String(i + 1).padStart(3, '0')}
+                {showCodigo && item.produto_codigo ? ` ${item.produto_codigo}` : ''}
+                {showFabrica && item.produto_codigo_fabrica ? ` · F:${item.produto_codigo_fabrica}` : ''}
+                {showInterno && item.produto_codigo_interno ? ` · I:${item.produto_codigo_interno}` : ''}
+              </p>
+              <p className="text-[10px]">{item.produto_nome}{item.produto_marca ? ` (${item.produto_marca})` : ''}</p>
+              <div className="flex justify-between text-[10px]">
+                <span>{item.quantidade}x {fmt(item.preco_unitario)}</span>
+                <span className="font-bold">{fmt(item.subtotal)}</span>
+              </div>
+              {descInfo.descontoReais > 0 && (
+                <div className="flex justify-between text-[9px] text-gray-600">
+                  <span>Desc. peça ({descInfo.descontoPct.toFixed(1)}%)</span>
+                  <span>-{fmt(descInfo.descontoReais)}</span>
+                </div>
+              )}
             </div>
-          </div>
-        ))}
+          );
+        })}
 
         <div className="border-t border-dashed border-gray-400 my-2" />
 
         {/* Totals */}
-        <div className="flex justify-between text-[10px]">
-          <span>SUBTOTAL</span>
-          <span>{fmt(orcamento.subtotal)}</span>
-        </div>
+        {(() => {
+          const totalDescPecas = itens.reduce((acc, it) => acc + recuperarDescontoItemSalvo(it).descontoReais, 0);
+          const subBruto = totalDescPecas > 0 ? Number(orcamento.subtotal) + totalDescPecas : Number(orcamento.subtotal);
+          return (
+            <>
+              {totalDescPecas > 0 && (
+                <>
+                  <div className="flex justify-between text-[10px]">
+                    <span>SUBTOTAL BRUTO</span>
+                    <span>{fmt(subBruto)}</span>
+                  </div>
+                  <div className="flex justify-between text-[10px]">
+                    <span>DESC. NAS PEÇAS</span>
+                    <span>-{fmt(totalDescPecas)}</span>
+                  </div>
+                </>
+              )}
+              <div className="flex justify-between text-[10px]">
+                <span>SUBTOTAL</span>
+                <span>{fmt(orcamento.subtotal)}</span>
+              </div>
+            </>
+          );
+        })()}
         {orcamento.desconto > 0 && (
           <div className="flex justify-between text-[10px]">
             <span>DESCONTO</span>
@@ -536,13 +575,18 @@ export default function Orcamentos() {
 
   const selectedOrc = orcamentos?.find(o => o.id === selectedId);
 
-  const subtotal = itens.reduce((s, i) => s + i.quantidade * i.preco_unitario, 0);
-  // Garantir que o desconto nunca ultrapasse o subtotal
-  const descontoEfetivo = Math.min(Math.max(0, desconto), subtotal);
-  const descontoPct = subtotal > 0 ? Number(((descontoEfetivo / subtotal) * 100).toFixed(2)) : 0;
-  const total = Math.max(0, subtotal - descontoEfetivo + freteValor);
+  const resumo = useMemo(
+    () => calcularResumoOrcamento(itens, desconto, freteValor),
+    [itens, desconto, freteValor],
+  );
+  const subtotalBruto = resumo.subtotalBruto;
+  const totalDescontoItens = resumo.totalDescontoItens;
+  const subtotal = resumo.subtotalLiquido;
+  const descontoEfetivo = resumo.descontoGeralEfetivo;
+  const descontoPct = resumo.descontoGeralPct;
+  const total = resumo.total;
 
-  // Reajusta o desconto se o subtotal mudar e o valor atual ficar inválido
+  // Reajusta o desconto geral se o subtotal líquido mudar e o valor atual ficar inválido
   useEffect(() => {
     if (desconto > subtotal) setDesconto(Number(subtotal.toFixed(2)));
     if (desconto < 0) setDesconto(0);
@@ -580,6 +624,33 @@ export default function Orcamentos() {
   const updateQty = (id: string, qty: number) => {
     if (qty < 1) return removeItem(id);
     setItens(prev => prev.map(i => i.produto.id === id ? { ...i, quantidade: qty } : i));
+  };
+  const updateItemDescontoTipo = (id: string, novoTipo: TipoDescontoItem) => {
+    setItens(prev =>
+      prev.map(it => {
+        if (it.produto.id !== id) return it;
+        const tipoAtual: TipoDescontoItem = it.descontoTipo === 'valor' ? 'valor' : 'percent';
+        if (tipoAtual === novoTipo) return it;
+        const calc = calcularValoresItem(it);
+        const novoValor = novoTipo === 'percent' ? calc.descontoPct : calc.descontoReais;
+        return { ...it, descontoTipo: novoTipo, descontoValor: novoValor };
+      }),
+    );
+  };
+  const updateItemDescontoValor = (id: string, valor: number) => {
+    setItens(prev =>
+      prev.map(it => {
+        if (it.produto.id !== id) return it;
+        const raw = Number.isFinite(valor) && valor > 0 ? valor : 0;
+        const tipo: TipoDescontoItem = it.descontoTipo === 'valor' ? 'valor' : 'percent';
+        const bruto = Math.max(0, it.quantidade * it.preco_unitario);
+        const clamped =
+          tipo === 'percent'
+            ? Number(Math.min(100, raw).toFixed(2))
+            : Number(Math.min(bruto, raw).toFixed(2));
+        return { ...it, descontoTipo: tipo, descontoValor: clamped };
+      }),
+    );
   };
 
   const cadastrarProduto = async (data: Record<string, any>) => {
@@ -684,7 +755,7 @@ export default function Orcamentos() {
           produto_marca: i.produto.marca,
           quantidade: i.quantidade,
           preco_unitario: i.preco_unitario,
-          subtotal: i.quantidade * i.preco_unitario,
+          subtotal: calcularValoresItem(i).subtotalLiquido,
         }));
         const { error: itemErr } = await supabase.from('itens_orcamento').insert(rows);
         if (itemErr) throw itemErr;
@@ -715,7 +786,7 @@ export default function Orcamentos() {
           produto_marca: i.produto.marca,
           quantidade: i.quantidade,
           preco_unitario: i.preco_unitario,
-          subtotal: i.quantidade * i.preco_unitario,
+          subtotal: calcularValoresItem(i).subtotalLiquido,
         }));
 
         const { error: itemErr } = await supabase.from('itens_orcamento').insert(rows);
@@ -783,23 +854,32 @@ export default function Orcamentos() {
     // Fetch items and map to ItemLocal
     const { data: items } = await supabase.from('itens_orcamento').select('*').eq('orcamento_id', orc.id);
     if (items) {
-      const mapped: ItemLocal[] = items.map((i: any) => ({
-        produto: {
-          id: i.produto_id ?? '',
-          codigo: i.produto_codigo,
-          codigo_fabrica: i.produto_codigo_fabrica ?? '',
-          codigo_interno: i.produto_codigo_interno ?? '',
-          nome: i.produto_nome,
-          marca: i.produto_marca ?? '',
-          aplicacao: '',
-          categoria: '',
-          tipo_veiculo: '',
-          preco_venda: i.preco_unitario,
-          estoque_total: 0,
-        },
-        quantidade: i.quantidade,
-        preco_unitario: i.preco_unitario,
-      }));
+      const mapped: ItemLocal[] = items.map((i: any) => {
+        const desc = recuperarDescontoItemSalvo({
+          quantidade: Number(i.quantidade),
+          preco_unitario: Number(i.preco_unitario),
+          subtotal: Number(i.subtotal),
+        });
+        return {
+          produto: {
+            id: i.produto_id ?? '',
+            codigo: i.produto_codigo,
+            codigo_fabrica: i.produto_codigo_fabrica ?? '',
+            codigo_interno: i.produto_codigo_interno ?? '',
+            nome: i.produto_nome,
+            marca: i.produto_marca ?? '',
+            aplicacao: '',
+            categoria: '',
+            tipo_veiculo: '',
+            preco_venda: i.preco_unitario,
+            estoque_total: 0,
+          },
+          quantidade: i.quantidade,
+          preco_unitario: i.preco_unitario,
+          descontoTipo: 'valor',
+          descontoValor: desc.descontoReais > 0 ? desc.descontoReais : 0,
+        };
+      });
       setItens(mapped);
     }
 
@@ -989,7 +1069,9 @@ export default function Orcamentos() {
               cfop: cfopPadrao,
               unidade: 'UN',
               quantidade: it.quantidade,
-              valorUnitario: Number(it.preco_unitario),
+              valorUnitario: Number(it.quantidade) > 0
+                ? Number((Number(it.subtotal) / Number(it.quantidade)).toFixed(4))
+                : Number(it.preco_unitario),
               valorTotal: Number(it.subtotal),
               icmsAliquota: Number(configFiscal?.['icms_percentual'] || 17),
               pisAliquota: Number(configFiscal?.['pis_percentual'] || 1.65),
@@ -1321,7 +1403,10 @@ export default function Orcamentos() {
           const nomeEmpresa = (empresa as any)?.empresa_nome_fantasia?.trim() || (empresa as any)?.empresa_nome?.trim() || 'G Autopeças & Acessórios';
           const telLoja = (empresa as any)?.empresa_telefone?.trim();
           const rodape = telLoja ? `\n\n📱 *${nomeEmpresa}* — ${telLoja}` : `\n\n📱 *${nomeEmpresa}*`;
-          const msg = `Olá ${selectedOrc.cliente_nome || 'cliente'}! 👋\n\nSegue seu orçamento *${selectedOrc.numero}* da *${nomeEmpresa}*:\n\n${(itensDetail ?? []).map(i => `• ${i.produto_nome} (${i.quantidade}x) — ${fmt(i.subtotal)}`).join('\n')}\n\n*Total: ${fmt(selectedOrc.total)}*\n\nVálido por 3 dias. Qualquer dúvida estamos à disposição! 😊${rodape}`;
+          const msg = `Olá ${selectedOrc.cliente_nome || 'cliente'}! 👋\n\nSegue seu orçamento *${selectedOrc.numero}* da *${nomeEmpresa}*:\n\n${(itensDetail ?? []).map(i => {
+            const desc = recuperarDescontoItemSalvo(i);
+            return `• ${i.produto_nome} (${i.quantidade}x) — ${fmt(i.subtotal)}${desc.descontoReais > 0 ? ` (desc. -${fmt(desc.descontoReais)})` : ''}`;
+          }).join('\n')}\n\n*Total: ${fmt(selectedOrc.total)}*\n\nVálido por 3 dias. Qualquer dúvida estamos à disposição! 😊${rodape}`;
           const onlyDigits = waNumber.replace(/\D/g, '').slice(0, 15);
           const valid = onlyDigits.length >= 10 && onlyDigits.length <= 15;
           const withCountry = onlyDigits.startsWith('55') ? onlyDigits : `55${onlyDigits}`;
@@ -1974,12 +2059,16 @@ export default function Orcamentos() {
                       <th className="text-left py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Peça</th>
                       <th className="text-center py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide w-24">Qtd</th>
                       <th className="text-right py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Unit.</th>
+                      <th className="text-center py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide w-32">Desc. Peça</th>
                       <th className="text-right py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Total</th>
                       <th className="w-8" />
                     </tr>
                   </thead>
                   <tbody className="divide-y">
-                    {itens.map(item => (
+                    {itens.map(item => {
+                      const calc = calcularValoresItem(item);
+                      const tipoDesc: TipoDescontoItem = item.descontoTipo === 'valor' ? 'valor' : 'percent';
+                      return (
                       <tr key={item.produto.id} className="hover:bg-muted/20 transition-colors">
                         <td className="py-3 pr-3">
                           <p className="font-medium text-sm">{item.produto.nome}</p>
@@ -1993,14 +2082,51 @@ export default function Orcamentos() {
                           </div>
                         </td>
                         <td className="py-3 text-right text-muted-foreground">{fmt(item.preco_unitario)}</td>
-                        <td className="py-3 text-right font-semibold">{fmt(item.quantidade * item.preco_unitario)}</td>
+                        <td className="py-3 px-1">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => updateItemDescontoTipo(item.produto.id, tipoDesc === 'percent' ? 'valor' : 'percent')}
+                              title="Alternar entre desconto em % ou R$"
+                              aria-label={`Tipo de desconto para ${item.produto.nome}`}
+                              className="h-7 px-1.5 rounded border bg-muted/40 hover:bg-muted text-[11px] font-bold text-foreground shrink-0"
+                            >
+                              {tipoDesc === 'percent' ? '%' : 'R$'}
+                            </button>
+                            <input
+                              type="number"
+                              min={0}
+                              max={tipoDesc === 'percent' ? 100 : calc.bruto}
+                              step="0.01"
+                              value={item.descontoValor || ''}
+                              onChange={e => updateItemDescontoValor(item.produto.id, Number(e.target.value))}
+                              placeholder="0"
+                              aria-label={`Desconto individual de ${item.produto.nome}`}
+                              className="w-16 h-7 text-right rounded border px-1.5 text-xs bg-background focus:outline-none focus:ring-2 focus:ring-ring"
+                            />
+                          </div>
+                        </td>
+                        <td className="py-3 text-right font-semibold">
+                          {calc.descontoReais > 0 && (
+                            <span className="block text-[10px] text-muted-foreground line-through font-normal">
+                              {fmt(calc.bruto)}
+                            </span>
+                          )}
+                          <span>{fmt(calc.subtotalLiquido)}</span>
+                          {calc.descontoReais > 0 && (
+                            <span className="block text-[10px] text-emerald-600 font-medium">
+                              −{fmt(calc.descontoReais)} ({calc.descontoPct.toFixed(1)}%)
+                            </span>
+                          )}
+                        </td>
                         <td className="py-3 pl-2">
                           <button onClick={() => removeItem(item.produto.id)} className="p-1 rounded-md hover:bg-destructive/10 transition-colors text-muted-foreground hover:text-destructive">
                             <Trash2 size={13} />
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -2014,12 +2140,24 @@ export default function Orcamentos() {
             <h2 className="font-semibold text-sm mb-4">Resumo do Orçamento</h2>
 
             <div className="space-y-3 pb-4 border-b">
+              {totalDescontoItens > 0 && (
+                <>
+                  <div className="flex justify-between text-xs text-muted-foreground">
+                    <span>Subtotal bruto ({itens.length} itens)</span>
+                    <span>{fmt(subtotalBruto)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-emerald-600 font-medium">
+                    <span>Descontos individuais</span>
+                    <span>− {fmt(totalDescontoItens)}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">Subtotal ({itens.length} itens)</span>
                 <span className="font-medium">{fmt(subtotal)}</span>
               </div>
               <div className="flex justify-between text-sm items-center">
-                <span className="text-muted-foreground">Desconto (%)</span>
+                <span className="text-muted-foreground">Desconto geral (%)</span>
                 <input
                   type="number"
                   min={0}
@@ -2038,7 +2176,7 @@ export default function Orcamentos() {
                 />
               </div>
               <div className="flex justify-between text-sm items-center">
-                <span className="text-muted-foreground">Desconto (R$)</span>
+                <span className="text-muted-foreground">Desconto geral (R$)</span>
                 <input
                   type="number"
                   min={0}
@@ -2099,7 +2237,7 @@ export default function Orcamentos() {
                 const custoUnit = custoMap[pid] ?? 0;
                 const aliquota = impostoMap[pid] ?? 0;
                 custoTotal += custoUnit * it.quantidade;
-                impostosTotal += (it.quantidade * it.preco_unitario) * (aliquota / 100);
+                impostosTotal += calcularValoresItem(it).subtotalLiquido * (aliquota / 100);
               });
               const lucro = receitaBruta - custoTotal - impostosTotal - freteValor;
               const margem = receitaBruta > 0 ? (lucro / receitaBruta) * 100 : 0;

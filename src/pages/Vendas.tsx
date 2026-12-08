@@ -258,7 +258,9 @@ export default function Vendas() {
           cfop: cfopPadrao,
           unidade: 'UN',
           quantidade: it.quantidade,
-          valorUnitario: Number(it.preco_unitario),
+          valorUnitario: Number(it.quantidade) > 0
+            ? Number((Number(it.subtotal) / Number(it.quantidade)).toFixed(4))
+            : Number(it.preco_unitario),
           valorTotal: Number(it.subtotal),
           icmsAliquota: Number(config?.['icms_percentual'] || 17),
           pisAliquota: Number(config?.['pis_percentual'] || 1.65),
