@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Printer, Download, X, CheckCircle, ShieldCheck } from 'lucide-react';
 import { NFeVendaData, NFeResultado, formatarChave, baixarXmlNFe } from '@/services/nfeService';
 import logoGAutopecas from '@/assets/logo-g-autopecas.jpg';
@@ -45,8 +46,30 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
   const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const fmtNum = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+  useEffect(() => {
+    document.body.classList.add('printing-danfe');
+    return () => {
+      document.body.classList.remove('printing-danfe');
+    };
+  }, []);
+
   const handlePrint = () => {
-    window.print();
+    const previousTitle = document.title;
+    const printTitle = dados.finalidade === 4
+      ? `DANFE-Devolucao-NFe-${dados.numero}`
+      : `DANFE-NFe-${dados.numero}`;
+    document.title = printTitle;
+
+    const restoreTitle = () => {
+      document.title = previousTitle;
+    };
+    window.addEventListener('afterprint', restoreTitle, { once: true });
+
+    try {
+      window.print();
+    } finally {
+      restoreTitle();
+    }
   };
 
   const handleDownloadXml = () => {
@@ -55,9 +78,9 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
 
   const totalICMS = dados.itens.reduce((acc, item) => acc + ((item.valorTotal * (item.icmsAliquota || 0)) / 100), 0);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
-      <div className="relative w-full max-w-4xl bg-white text-black rounded-xl shadow-2xl overflow-hidden my-auto print:shadow-none print:w-full print:max-w-none print:rounded-none">
+  const content = (
+    <div className="danfe-print-portal fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
+      <div className="danfe-print-sheet relative w-full max-w-4xl bg-white text-black rounded-xl shadow-2xl overflow-hidden my-auto print:shadow-none print:w-full print:max-w-none print:rounded-none">
         
         {/* Header de Ações (Oculto na Impressão) */}
         <div className="flex items-center justify-between px-6 py-3.5 bg-slate-900 text-white print:hidden">
@@ -111,7 +134,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           <div className="grid grid-cols-12 border-2 border-black">
             
             {/* Emitente */}
-            <div className="col-span-12 sm:col-span-5 p-2 border-b sm:border-b-0 sm:border-r border-black flex flex-col justify-between">
+            <div className="col-span-12 sm:col-span-5 print:col-span-5 p-2 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black flex flex-col justify-between">
               <div className="flex items-start gap-2.5">
                 <img
                   src={logoGAutopecas}
@@ -133,7 +156,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
             </div>
 
             {/* Identificação DANFE */}
-            <div className="col-span-6 sm:col-span-3 p-2 border-b sm:border-b-0 sm:border-r border-black text-center flex flex-col justify-between">
+            <div className="col-span-6 sm:col-span-3 print:col-span-3 p-2 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black text-center flex flex-col justify-between">
               <div>
                 <h2 className="font-black text-sm tracking-wider">DANFE</h2>
                 <p className="text-[8px] uppercase">Documento Auxiliar da Nota Fiscal Eletrônica</p>
@@ -150,7 +173,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
             </div>
 
             {/* Código de Barras & Chave de Acesso */}
-            <div className="col-span-6 sm:col-span-4 p-2 flex flex-col justify-between">
+            <div className="col-span-6 sm:col-span-4 print:col-span-4 p-2 flex flex-col justify-between">
               <div className="border border-black p-1 text-center bg-white">
                 <BarcodeSvg value={resultado.chaveAcesso} />
               </div>
@@ -178,7 +201,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
               <span className="font-bold font-mono">{resultado.protocoloAutorizacao} — {new Date(resultado.dataAutorizacao).toLocaleString('pt-BR')}</span>
             </div>
             {dados.finalidade === 4 && (dados.chaveReferenciada || dados.chavesReferenciadas?.[0]) && (
-              <div className="col-span-12 p-1 border-t border-black bg-amber-50">
+              <div className="col-span-12 p-1 border-t border-black bg-amber-50 print:bg-gray-50">
                 <span className="text-[7px] uppercase font-bold text-gray-700">Chave da NF-e Referenciada (Devolução): </span>
                 <span className="font-mono font-bold">
                   {formatarChave(dados.chaveReferenciada || dados.chavesReferenciadas?.[0] || '')}
@@ -303,7 +326,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           </div>
 
           {/* DADOS DOS PRODUTOS / SERVIÇOS */}
-          <div className="mt-1 border-2 border-black overflow-x-auto">
+          <div className="mt-1 border-2 border-black overflow-x-auto print:overflow-visible">
             <div className="bg-gray-200 px-1.5 py-0.5 border-b border-black font-bold uppercase text-[8px]">
               Dados dos Produtos / Serviços
             </div>
@@ -348,7 +371,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
             </div>
             <div className="p-1.5 text-[8px] text-gray-800 leading-normal min-h-[45px]">
               <p><strong>Informações Complementares:</strong> {dados.informacoesAdicionais || 'Documento emitido por ME ou EPP optante pelo Simples Nacional. Não gera direito a crédito fiscal de IPI.'}</p>
-              <p className="mt-1 text-gray-600 font-mono">Venda ref: {dados.vendaNumero} | Emissor: PULO DO GATO | Regime Especial ICMS MS</p>
+              <p className="mt-1 text-gray-600 font-mono">{dados.finalidade === 4 ? 'Devolução ref:' : 'Venda ref:'} {dados.vendaNumero} | Emissor: PULO DO GATO | Regime Especial ICMS MS</p>
             </div>
           </div>
 
@@ -357,4 +380,6 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

@@ -165,3 +165,61 @@
     color: hsl(var(--warning));
   }
 }
+
+@page danfe-a4 {
+  size: A4 portrait;
+  margin: 8mm;
+}
+
+@media print {
+  html:has(body.printing-danfe),
+  body.printing-danfe,
+  body:has(.danfe-print-portal) {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-danfe > *:not(.danfe-print-portal),
+  body:has(.danfe-print-portal) > *:not(.danfe-print-portal) {
+    display: none !important;
+  }
+
+  .danfe-print-portal {
+    page: danfe-a4;
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .danfe-print-sheet {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .danfe-print-sheet tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .danfe-print-sheet thead {
+    display: table-header-group;
+  }
+}
