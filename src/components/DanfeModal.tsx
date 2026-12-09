@@ -10,30 +10,45 @@ interface DanfeModalProps {
   onClose: () => void;
 }
 
+const CRT_LABELS: Record<string, string> = {
+  '1': '1 - SIMPLES NACIONAL',
+  '2': '2 - SIMPLES NACIONAL - EXCESSO SUBLIMITE',
+  '3': '3 - REGIME NORMAL',
+  '4': '4 - SIMPLES NACIONAL - MEI',
+};
+
+const FRETE_LABELS: Record<number, string> = {
+  0: '0 - Emitente (CIF)',
+  1: '1 - Destinatário (FOB)',
+  2: '2 - Terceiros',
+  3: '3 - Próprio Remetente',
+  4: '4 - Próprio Destinatário',
+  9: '9 - Sem Ocorrência de Transporte',
+};
+
 // Renderiza um código de barras simulado em SVG proporcional e limpo no padrão Code 128
 function BarcodeSvg({ value }: { value: string }) {
   const bars: number[] = [];
-  // Gera padrão visual consistente com base nos dígitos
   for (let i = 0; i < value.length; i++) {
     const d = parseInt(value[i], 10) || 1;
-    bars.push(d % 3 + 1, (d * 2) % 3 + 1, (d + 1) % 2 + 1);
+    bars.push((d % 3) + 1, ((d * 2) % 3) + 1, ((d + 1) % 2) + 1);
   }
 
-  let x = 10;
+  let x = 8;
   return (
-    <svg viewBox="0 0 400 55" className="w-full h-12 object-contain" preserveAspectRatio="none">
-      <rect width="400" height="55" fill="#fff" />
-      {bars.slice(0, 100).map((width, idx) => {
+    <svg viewBox="0 0 400 48" className="w-full h-10 object-contain" preserveAspectRatio="none">
+      <rect width="400" height="48" fill="#fff" />
+      {bars.slice(0, 108).map((width, idx) => {
         const currentX = x;
-        x += width * 2.8 + (idx % 2 === 0 ? 1.5 : 2.5);
-        if (currentX > 385) return null;
+        x += width * 2.5 + (idx % 2 === 0 ? 1.4 : 2.2);
+        if (currentX > 388) return null;
         return (
           <rect
             key={idx}
             x={currentX}
             y={2}
-            width={width * 1.5}
-            height={48}
+            width={width * 1.45}
+            height={44}
             fill="#000"
           />
         );
@@ -42,9 +57,19 @@ function BarcodeSvg({ value }: { value: string }) {
   );
 }
 
+function TributosLinha({ label, valor }: { label: string; valor?: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-0.5 leading-[1.25]">
+      <span className="shrink-0">{label}</span>
+      <span className="flex-1 border-b border-dotted border-gray-500 mx-0.5" />
+      <span className="shrink-0 font-mono text-right">{valor || '\u00A0'}</span>
+    </div>
+  );
+}
+
 export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProps) {
-  const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-  const fmtNum = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtNum = (v: number, decimals = 2) =>
+    v.toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 
   useEffect(() => {
     document.body.classList.add('printing-danfe');
@@ -76,12 +101,60 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
     baixarXmlNFe(resultado.chaveAcesso, resultado.xml);
   };
 
-  const totalICMS = dados.itens.reduce((acc, item) => acc + ((item.valorTotal * (item.icmsAliquota || 0)) / 100), 0);
+  const crt = String(dados.emitente.regimeTributario || '1');
+  const crtLabel = CRT_LABELS[crt] || '1 - SIMPLES NACIONAL';
+  const isSimples = crt === '1' || crt === '2' || crt === '4';
+  const isHomologacao = dados.ambiente === 'homologacao';
+  const chaveReferenciada = dados.chaveReferenciada || dados.chavesReferenciadas?.[0];
+
+  const itensCalculados = dados.itens.map((item) => {
+    const csosnOuCst = item.csosn || (dados.finalidade === 4 ? '900' : '102');
+    const cstFormatado = csosnOuCst.length === 3 ? `0${csosnOuCst}` : csosnOuCst;
+    const destacaIcms = !isSimples || csosnOuCst === '900';
+    const aliqIcms = destacaIcms ? Number(item.icmsAliquota || 0) : 0;
+    const bcIcms = aliqIcms > 0 ? Number(item.valorTotal || 0) : 0;
+    const vlrIcms = Number(((bcIcms * aliqIcms) / 100).toFixed(2));
+
+    const aliqIpi = Number(item.ipiAliquota || 0);
+    const vlrIpi = Number(
+      item.vIPIDevol !== undefined
+        ? item.vIPIDevol
+        : ((Number(item.valorTotal || 0) * aliqIpi) / 100).toFixed(2),
+    );
+    const bcIpi = aliqIpi > 0 || vlrIpi > 0 ? Number(item.valorTotal || 0) : 0;
+
+    return {
+      item,
+      cstFormatado,
+      aliqIcms,
+      bcIcms,
+      vlrIcms,
+      aliqIpi,
+      bcIpi,
+      vlrIpi,
+    };
+  });
+
+  const totalBaseIcms = itensCalculados.reduce((acc, it) => acc + it.bcIcms, 0);
+  const totalICMS = itensCalculados.reduce((acc, it) => acc + it.vlrIcms, 0);
+  const totalIPI = itensCalculados.reduce((acc, it) => acc + it.vlrIpi, 0);
+  const descontoNota = Math.max(
+    0,
+    Number((dados.totalProdutos + dados.freteValor - dados.totalVenda).toFixed(2)),
+  );
+
+  const infoComplementarTexto =
+    dados.informacoesAdicionais ||
+    'DOCUMENTO EMITIDO POR ME OU EPP OPTANTE PELO SIMPLES NACIONAL. NAO GERA DIREITO A CREDITO FISCAL DE ICMS, ISS E IPI.';
+
+  const razaoSocialEmitente = (dados.emitente.razaoSocial || dados.emitente.nomeFantasia || 'EMITENTE').toUpperCase();
+  const labelClass = 'block text-[6.5px] uppercase text-gray-800 leading-none mb-0.5';
+  const valClass = 'text-[8.5px] text-black leading-tight break-words';
+  const sectionHeaderClass = 'text-[7.5px] font-bold uppercase tracking-tight text-black mt-2 mb-0.5';
 
   const content = (
     <div className="danfe-print-portal fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
       <div className="danfe-print-sheet relative w-full max-w-4xl bg-white text-black rounded-xl shadow-2xl overflow-hidden my-auto print:shadow-none print:w-full print:max-w-none print:rounded-none">
-        
         {/* Header de Ações (Oculto na Impressão) */}
         <div className="flex items-center justify-between px-6 py-3.5 bg-slate-900 text-white print:hidden">
           <div className="flex items-center gap-2">
@@ -127,256 +200,474 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           </div>
         </div>
 
-        {/* Corpo do DANFE no Layout Padrão SEFAZ (Folha A4) */}
-        <div className="p-4 sm:p-6 text-[10px] leading-tight font-sans bg-white print:p-0">
-          
-          {/* TOPO: Emitente | DANFE Identificação | Chave de Acesso */}
-          <div className="grid grid-cols-12 border-2 border-black">
-            
-            {/* Emitente */}
-            <div className="col-span-12 sm:col-span-5 print:col-span-5 p-2 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black flex flex-col justify-between">
-              <div className="flex items-start gap-2.5">
-                <img
-                  src={logoGAutopecas}
-                  alt="G Autopeças & Acessórios"
-                  className="w-14 h-14 object-contain rounded-md shrink-0 bg-black"
-                />
-                <div className="min-w-0">
-                  <h1 className="font-bold text-xs uppercase tracking-tight">{dados.emitente.nomeFantasia || 'G Autopeças & Acessórios'}</h1>
-                  <p className="font-semibold text-[9px] text-gray-700">{dados.emitente.razaoSocial}</p>
-                  <p className="mt-1">{dados.emitente.endereco}</p>
-                  <p>{dados.emitente.cidade || 'Campo Grande'} - {dados.emitente.uf || 'MS'} | CEP: {dados.emitente.cep || '79000-000'}</p>
-                  {dados.emitente.telefone && <p>Fone: {dados.emitente.telefone}</p>}
+        {/* Corpo do DANFE no Layout Padrão SEFAZ 2026 (Folha A4) */}
+        <div className="relative p-4 sm:p-5 text-[8.5px] leading-tight font-sans bg-white text-black print:p-0">
+          {isHomologacao && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-10"
+            >
+              <span className="-rotate-[28deg] text-black/15 font-black text-4xl sm:text-6xl tracking-[0.18em] uppercase whitespace-nowrap">
+                SEM VALIDADE FISCAL
+              </span>
+            </div>
+          )}
+
+          {/* CANHOTO DESTACÁVEL */}
+          <div className="grid grid-cols-12 border border-black">
+            <div className="col-span-10 border-r border-black flex flex-col">
+              <div className="px-1.5 py-1 border-b border-black">
+                <p className="text-[7px] font-bold uppercase text-black leading-tight">
+                  RECEBEMOS DE {razaoSocialEmitente} OS PRODUTOS/SERVIÇOS CONSTANTES DA NOTA FISCAL ELETRÔNICA INDICADA AO LADO
+                </p>
+              </div>
+              <div className="grid grid-cols-12 flex-1">
+                <div className="col-span-4 border-r border-black px-1.5 py-1 min-h-[26px]">
+                  <span className={labelClass}>DATA DE RECEBIMENTO</span>
+                </div>
+                <div className="col-span-8 px-1.5 py-1 min-h-[26px]">
+                  <span className={labelClass}>IDENTIFICAÇÃO E ASSINATURA DO RECEBEDOR</span>
                 </div>
               </div>
-              <div className="mt-2 pt-1 border-t border-dashed border-gray-400 font-mono text-[9px]">
-                <p>CNPJ: <strong>{dados.emitente.cnpj}</strong></p>
-                <p>IE: <strong>{dados.emitente.ie || 'ISENTO'}</strong></p>
+            </div>
+            <div className="col-span-2 px-1.5 py-1 flex flex-col items-center justify-center text-center">
+              <span className="font-bold text-[10px]">NF-e</span>
+              <span className="text-[8.5px] font-semibold">Nº {dados.numero}</span>
+              <span className="text-[8px]">SÉRIE {dados.serie}</span>
+            </div>
+          </div>
+
+          <div className="border-t border-dashed border-black my-2" />
+
+          {/* TOPO: Emitente | DANFE | Código de Barras & Chave */}
+          <div className="grid grid-cols-12 border border-black">
+            {/* Emitente */}
+            <div className="col-span-12 sm:col-span-5 print:col-span-5 p-1.5 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black flex items-center gap-2">
+              <div className="w-14 h-16 border border-gray-300 shrink-0 flex items-center justify-center overflow-hidden bg-white">
+                <img
+                  src={logoGAutopecas}
+                  alt={dados.emitente.nomeFantasia || dados.emitente.razaoSocial || 'Logo Emitente'}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+              <div className="min-w-0 flex-1 text-center">
+                <h1 className="font-bold text-[9.5px] uppercase leading-tight">
+                  {razaoSocialEmitente}
+                </h1>
+                <p className="text-[7.5px] mt-1 leading-snug">
+                  {dados.emitente.endereco || 'Rua Principal'}
+                </p>
+                <p className="text-[7.5px] leading-snug">
+                  {dados.emitente.cidade || 'Campo Grande'}/{dados.emitente.uf || 'MS'} – CEP {dados.emitente.cep || '79000-000'}
+                </p>
+                {dados.emitente.telefone && (
+                  <p className="text-[7.5px] leading-snug">Fone: {dados.emitente.telefone}</p>
+                )}
               </div>
             </div>
 
             {/* Identificação DANFE */}
-            <div className="col-span-6 sm:col-span-3 print:col-span-3 p-2 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black text-center flex flex-col justify-between">
+            <div className="col-span-6 sm:col-span-2 print:col-span-2 p-1.5 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black text-center flex flex-col justify-between">
               <div>
-                <h2 className="font-black text-sm tracking-wider">DANFE</h2>
-                <p className="text-[8px] uppercase">Documento Auxiliar da Nota Fiscal Eletrônica</p>
+                <h2 className="font-bold text-[12px] tracking-wide">DANFE</h2>
+                <p className="text-[6.5px] uppercase leading-tight mt-0.5">
+                  DOCUMENTO AUXILIAR DA NOTA FISCAL ELETRÔNICA
+                </p>
               </div>
-              <div className="my-1.5 flex justify-center items-center gap-2">
-                <span className="text-[8px]">0 - Entrada<br />1 - Saída</span>
-                <span className="inline-block border-2 border-black font-bold text-xs px-2 py-0.5">1</span>
+              <div className="my-1 flex flex-col items-center">
+                <span className="inline-flex items-center justify-center border border-black font-bold text-xs w-6 h-6">
+                  1
+                </span>
+                <div className="flex justify-center gap-2 text-[6.5px] mt-0.5 leading-tight">
+                  <span>0 - ENTRADA</span>
+                  <span>1 - SAÍDA</span>
+                </div>
               </div>
-              <div>
-                <p className="font-bold text-[11px]">Nº {String(dados.numero).padStart(9, '0')}</p>
-                <p className="font-semibold text-[9px]">SÉRIE {dados.serie}</p>
-                <p className="text-[8px] text-gray-600">FOLHA 1/1</p>
+              <div className="leading-tight">
+                <p className="font-bold text-[9px]">Nº {dados.numero}</p>
+                <p className="font-bold text-[7.5px]">SÉRIE {dados.serie} &nbsp; FOLHA 1/1</p>
               </div>
             </div>
 
             {/* Código de Barras & Chave de Acesso */}
-            <div className="col-span-6 sm:col-span-4 print:col-span-4 p-2 flex flex-col justify-between">
-              <div className="border border-black p-1 text-center bg-white">
+            <div className="col-span-6 sm:col-span-5 print:col-span-5 p-1.5 flex flex-col justify-between">
+              <div className="bg-white">
                 <BarcodeSvg value={resultado.chaveAcesso} />
               </div>
-              <div className="mt-1 text-center">
-                <p className="text-[8px] font-bold uppercase">Chave de Acesso</p>
-                <p className="font-mono text-[9px] font-bold tracking-tight break-all">
+              <div className="mt-1">
+                <span className={labelClass}>CHAVE DE ACESSO</span>
+                <p className="font-bold text-[8.5px] text-center tracking-wide leading-tight break-all">
                   {formatarChave(resultado.chaveAcesso)}
                 </p>
               </div>
-              <div className="text-[8px] border-t border-gray-300 pt-1 text-center">
-                <p className="text-gray-700">Consulta de autenticidade no portal nacional da NF-e:</p>
-                <p className="font-semibold text-[8px] text-blue-900 underline">www.nfe.fazenda.gov.br/portal</p>
+              <div className="text-[7px] border-t border-black pt-1 mt-1 text-center leading-tight">
+                <p>
+                  Consulte a autenticidade no portal nacional da NF-e{' '}
+                  <span className="font-medium">www.nfe.fazenda.gov.br/portal</span> ou no site da SEFAZ autorizadora
+                </p>
               </div>
             </div>
           </div>
 
-          {/* PROTOCOLO DE AUTORIZAÇÃO */}
-          <div className="grid grid-cols-12 border-x-2 border-b-2 border-black bg-gray-50 text-[9px]">
-            <div className="col-span-7 p-1 border-r border-black">
-              <span className="text-[7px] uppercase font-bold text-gray-600 block">Natureza da Operação</span>
-              <span className="font-bold">{dados.naturezaOperacao}</span>
+          {/* FAIXAS FISCAIS DO CABEÇALHO */}
+          <div className="border-x border-b border-black">
+            <div className="grid grid-cols-12 border-b border-black">
+              <div className="col-span-7 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>NATUREZA DA OPERAÇÃO</span>
+                <span className={valClass}>{dados.naturezaOperacao}</span>
+              </div>
+              <div className="col-span-5 px-1.5 py-0.5">
+                <span className={labelClass}>PROTOCOLO DE AUTORIZAÇÃO DE USO</span>
+                <span className={`${valClass} block text-right font-mono`}>
+                  {isHomologacao
+                    ? (resultado.protocoloAutorizacao && resultado.protocoloAutorizacao !== '—'
+                        ? `${resultado.protocoloAutorizacao} [SEM VALIDADE]`
+                        : '[SEM VALIDADE]')
+                    : `${resultado.protocoloAutorizacao} - ${new Date(resultado.dataAutorizacao).toLocaleString('pt-BR')}`}
+                </span>
+              </div>
             </div>
-            <div className="col-span-5 p-1">
-              <span className="text-[7px] uppercase font-bold text-gray-600 block">Protocolo de Autorização de Uso</span>
-              <span className="font-bold font-mono">{resultado.protocoloAutorizacao} — {new Date(resultado.dataAutorizacao).toLocaleString('pt-BR')}</span>
+
+            <div className="grid grid-cols-12 border-b border-black">
+              <div className="col-span-4 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>INSCRIÇÃO ESTADUAL</span>
+                <span className={valClass}>{dados.emitente.ie || 'ISENTO'}</span>
+              </div>
+              <div className="col-span-4 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>INSCRIÇÃO ESTADUAL DO SUBSTITUTO TRIBUTÁRIO</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-4 px-1.5 py-0.5">
+                <span className={labelClass}>CNPJ / CPF</span>
+                <span className={`${valClass} block text-right font-mono`}>{dados.emitente.cnpj}</span>
+              </div>
             </div>
-            {dados.finalidade === 4 && (dados.chaveReferenciada || dados.chavesReferenciadas?.[0]) && (
-              <div className="col-span-12 p-1 border-t border-black bg-amber-50 print:bg-gray-50">
-                <span className="text-[7px] uppercase font-bold text-gray-700">Chave da NF-e Referenciada (Devolução): </span>
-                <span className="font-mono font-bold">
-                  {formatarChave(dados.chaveReferenciada || dados.chavesReferenciadas?.[0] || '')}
+
+            <div className="grid grid-cols-12">
+              <div className="col-span-5 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>CÓDIGO DO REGIME TRIBUTÁRIO</span>
+                <span className={valClass}>{crtLabel}</span>
+              </div>
+              <div className="col-span-7 px-1.5 py-0.5">
+                <span className={labelClass}>TIPO DE REGIME DE APURAÇÃO DO IBS E DA CBS</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+            </div>
+
+            {dados.finalidade === 4 && chaveReferenciada && (
+              <div className="px-1.5 py-0.5 border-t border-black bg-amber-50 print:bg-gray-50">
+                <span className="text-[7px] uppercase font-bold text-gray-800">
+                  Chave da NF-e Referenciada (Devolução):{' '}
+                </span>
+                <span className="font-mono font-bold text-[8px]">
+                  {formatarChave(chaveReferenciada)}
                 </span>
               </div>
             )}
           </div>
 
           {/* DESTINATÁRIO / REMETENTE */}
-          <div className="mt-1 border-2 border-black">
-            <div className="bg-gray-200 px-1.5 py-0.5 border-b border-black font-bold uppercase text-[8px]">
-              Destinatário / Remetente
+          <div className={sectionHeaderClass}>DESTINATÁRIO / REMETENTE</div>
+          <div className="border border-black">
+            <div className="grid grid-cols-12 border-b border-black">
+              <div className="col-span-7 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>NOME / RAZÃO SOCIAL</span>
+                <span className={valClass}>{dados.destinatario.nome}</span>
+              </div>
+              <div className="col-span-3 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>CNPJ / CPF</span>
+                <span className={`${valClass} font-mono`}>{dados.destinatario.cpfCnpj || '—'}</span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5">
+                <span className={labelClass}>DATA DE EMISSÃO</span>
+                <span className={valClass}>{dados.dataEmissao.toLocaleDateString('pt-BR')}</span>
+              </div>
             </div>
-            <div className="grid grid-cols-12 text-[9px]">
-              <div className="col-span-8 p-1 border-r border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">Nome / Razão Social</span>
-                <span className="font-bold">{dados.destinatario.nome}</span>
+
+            <div className="grid grid-cols-12 border-b border-black">
+              <div className="col-span-6 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>ENDEREÇO</span>
+                <span className={valClass}>{dados.destinatario.endereco || 'Não informado'}</span>
               </div>
-              <div className="col-span-4 p-1 border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">CNPJ / CPF</span>
-                <span className="font-mono font-bold">{dados.destinatario.cpfCnpj || 'Consumidor Final'}</span>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>BAIRRO / DISTRITO</span>
+                <span className={valClass}>{dados.destinatario.bairro || 'Centro'}</span>
               </div>
-              <div className="col-span-6 p-1 border-r border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">Endereço</span>
-                <span>{dados.destinatario.endereco || 'Não informado'}</span>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>CEP</span>
+                <span className={`${valClass} font-mono`}>{dados.destinatario.cep || '79000-000'}</span>
               </div>
-              <div className="col-span-4 p-1 border-r border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">Bairro / Distrito</span>
-                <span>{dados.destinatario.bairro || 'Centro'}</span>
+              <div className="col-span-2 px-1.5 py-0.5">
+                <span className={labelClass}>DATA DE ENTRADA / SAÍDA</span>
+                <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-2 p-1 border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">CEP</span>
-                <span className="font-mono">{dados.destinatario.cep || '79000-000'}</span>
+            </div>
+
+            <div className="grid grid-cols-12">
+              <div className="col-span-5 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>MUNICÍPIO</span>
+                <span className={valClass}>{dados.destinatario.cidade || 'Campo Grande'}</span>
               </div>
-              <div className="col-span-6 p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">Município</span>
-                <span>{dados.destinatario.cidade || 'Campo Grande'}</span>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>FONE / FAX</span>
+                <span className={valClass}>{dados.destinatario.telefone || '\u00A0'}</span>
               </div>
-              <div className="col-span-1 p-1 border-r border-black text-center">
-                <span className="text-[7px] uppercase text-gray-600 block">UF</span>
-                <span className="font-bold">{dados.destinatario.uf || 'MS'}</span>
+              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>UF</span>
+                <span className={valClass}>{dados.destinatario.uf || 'MS'}</span>
               </div>
-              <div className="col-span-3 p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">Telefone</span>
-                <span>{dados.destinatario.telefone || '—'}</span>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>INSCRIÇÃO ESTADUAL</span>
+                <span className={valClass}>{dados.destinatario.ie || '\u00A0'}</span>
               </div>
-              <div className="col-span-2 p-1">
-                <span className="text-[7px] uppercase text-gray-600 block">Data Emissão</span>
-                <span className="font-bold">{dados.dataEmissao.toLocaleDateString('pt-BR')}</span>
+              <div className="col-span-2 px-1.5 py-0.5">
+                <span className={labelClass}>HORA DE SAÍDA</span>
+                <span className={valClass}>&nbsp;</span>
               </div>
             </div>
           </div>
 
-          {/* CÁLCULO DO IMPOSTO */}
-          <div className="mt-1 border-2 border-black">
-            <div className="bg-gray-200 px-1.5 py-0.5 border-b border-black font-bold uppercase text-[8px]">
-              Cálculo do Imposto
+          {/* TOTAL DOS PRODUTOS E TOTAL DA NOTA */}
+          <div className={sectionHeaderClass}>TOTAL DOS PRODUTOS E TOTAL DA NOTA</div>
+          <div className="border border-black">
+            <div className="grid grid-cols-5 border-b border-black">
+              <div className="px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>VALOR TOTAL DOS PRODUTOS</span>
+                <span className={`${valClass} font-mono`}>{fmtNum(dados.totalProdutos)}</span>
+              </div>
+              <div className="px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>VALOR DO FRETE</span>
+                <span className={`${valClass} font-mono`}>{fmtNum(dados.freteValor)}</span>
+              </div>
+              <div className="px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>VALOR DO SEGURO</span>
+                <span className={`${valClass} font-mono`}>0,00</span>
+              </div>
+              <div className="px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>DESCONTO</span>
+                <span className={`${valClass} font-mono`}>{fmtNum(descontoNota)}</span>
+              </div>
+              <div className="px-1.5 py-0.5">
+                <span className={labelClass}>OUTRAS DESPESAS</span>
+                <span className={`${valClass} font-mono`}>0,00</span>
+              </div>
             </div>
-            <div className="grid grid-cols-5 text-[9px] text-right">
-              <div className="p-1 border-r border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Base de Cálculo ICMS</span>
-                <span className="font-mono">{fmtNum(dados.totalProdutos)}</span>
-              </div>
-              <div className="p-1 border-r border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Valor do ICMS</span>
-                <span className="font-mono">{fmtNum(totalICMS)}</span>
-              </div>
-              <div className="p-1 border-r border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Base de Cálculo ICMS ST</span>
-                <span className="font-mono">0,00</span>
-              </div>
-              <div className="p-1 border-r border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Valor ICMS ST</span>
-                <span className="font-mono">0,00</span>
-              </div>
-              <div className="p-1 border-b border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Valor Total dos Produtos</span>
-                <span className="font-mono font-bold">{fmt(dados.totalProdutos)}</span>
-              </div>
-              <div className="p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Valor do Frete</span>
-                <span className="font-mono">{fmtNum(dados.freteValor)}</span>
-              </div>
-              <div className="p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Valor do Seguro</span>
-                <span className="font-mono">0,00</span>
-              </div>
-              <div className="p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Desconto</span>
-                <span className="font-mono">0,00</span>
-              </div>
-              <div className="p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block text-left">Outras Despesas</span>
-                <span className="font-mono">0,00</span>
-              </div>
-              <div className="p-1 bg-gray-100">
-                <span className="text-[7px] uppercase text-gray-800 block text-left font-bold">Valor Total da Nota</span>
-                <span className="font-mono font-black text-[11px] text-black">{fmt(dados.totalVenda)}</span>
-              </div>
+            <div className="px-1.5 py-0.5">
+              <span className={labelClass}>VALOR TOTAL DA NOTA</span>
+              <span className="font-mono font-bold text-[9.5px] text-black">{fmtNum(dados.totalVenda)}</span>
+            </div>
+          </div>
+
+          {/* TOTAL DO ICMS / IPI */}
+          <div className={sectionHeaderClass}>TOTAL DO ICMS / IPI</div>
+          <div className="grid grid-cols-5 border border-black">
+            <div className="px-1.5 py-0.5 border-r border-black">
+              <span className={labelClass}>BASE DE CÁLCULO DO ICMS</span>
+              <span className={`${valClass} font-mono`}>{fmtNum(totalBaseIcms)}</span>
+            </div>
+            <div className="px-1.5 py-0.5 border-r border-black">
+              <span className={labelClass}>VALOR DO ICMS</span>
+              <span className={`${valClass} font-mono`}>{fmtNum(totalICMS)}</span>
+            </div>
+            <div className="px-1.5 py-0.5 border-r border-black">
+              <span className={labelClass}>BASE DE CÁLCULO DO ICMS ST</span>
+              <span className={`${valClass} font-mono`}>0,00</span>
+            </div>
+            <div className="px-1.5 py-0.5 border-r border-black">
+              <span className={labelClass}>VALOR DO ICMS ST</span>
+              <span className={`${valClass} font-mono`}>0,00</span>
+            </div>
+            <div className="px-1.5 py-0.5">
+              <span className={labelClass}>VALOR DO IPI</span>
+              <span className={`${valClass} font-mono`}>{fmtNum(totalIPI)}</span>
+            </div>
+          </div>
+
+          {/* TOTAL DO IBS / CBS / IS */}
+          <div className={sectionHeaderClass}>TOTAL DO IBS / CBS / IS</div>
+          <div className="grid grid-cols-4 border border-black">
+            <div className="px-1.5 py-0.5 border-r border-black min-h-[24px]">
+              <span className={labelClass}>VALOR DA CBS</span>
+              <span className={valClass}>&nbsp;</span>
+            </div>
+            <div className="px-1.5 py-0.5 border-r border-black min-h-[24px]">
+              <span className={labelClass}>VALOR DO IBS UF</span>
+              <span className={valClass}>&nbsp;</span>
+            </div>
+            <div className="px-1.5 py-0.5 border-r border-black min-h-[24px]">
+              <span className={labelClass}>VALOR DO IBS MUNICÍPIO</span>
+              <span className={valClass}>&nbsp;</span>
+            </div>
+            <div className="px-1.5 py-0.5 min-h-[24px]">
+              <span className={labelClass}>VALOR DO IMPOSTO SELETIVO</span>
+              <span className={valClass}>&nbsp;</span>
             </div>
           </div>
 
           {/* TRANSPORTADOR / VOLUMES TRANSPORTADOS */}
-          <div className="mt-1 border-2 border-black">
-            <div className="bg-gray-200 px-1.5 py-0.5 border-b border-black font-bold uppercase text-[8px]">
-              Transportador / Volumes Transportados
+          <div className={sectionHeaderClass}>TRANSPORTADOR / VOLUMES TRANSPORTADOS</div>
+          <div className="border border-black">
+            <div className="grid grid-cols-12 border-b border-black">
+              <div className="col-span-4 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>RAZÃO SOCIAL</span>
+                <span className={valClass}>{dados.freteTransportadora || '\u00A0'}</span>
+              </div>
+              <div className="col-span-3 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>FRETE POR CONTA</span>
+                <span className={valClass}>
+                  {FRETE_LABELS[dados.freteModalidade] || '9 - Sem Ocorrência de Transporte'}
+                </span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>CÓDIGO ANTT</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>PLACA DO VEÍCULO</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>UF</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-1 px-1.5 py-0.5">
+                <span className={labelClass}>CNPJ / CPF</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
             </div>
-            <div className="grid grid-cols-12 text-[9px]">
-              <div className="col-span-6 p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">Razão Social</span>
-                <span className="font-bold">{dados.freteTransportadora || 'Transporte próprio / Correios'}</span>
+
+            <div className="grid grid-cols-12 border-b border-black">
+              <div className="col-span-6 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>ENDEREÇO</span>
+                <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-3 p-1 border-r border-black">
-                <span className="text-[7px] uppercase text-gray-600 block">Frete por Conta</span>
-                <span>{dados.freteModalidade === 0 ? '0 - Emitente (CIF)' : dados.freteModalidade === 1 ? '1 - Destinatário (FOB)' : '9 - Sem Frete'}</span>
+              <div className="col-span-3 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>MUNICÍPIO</span>
+                <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-3 p-1">
-                <span className="text-[7px] uppercase text-gray-600 block">Forma de Pagamento</span>
-                <span className="font-semibold">{dados.formaPagamento}</span>
+              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>UF</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5">
+                <span className={labelClass}>INSCRIÇÃO ESTADUAL</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-12">
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>QUANTIDADE</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>ESPÉCIE</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>MARCA</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>NUMERAÇÃO</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+                <span className={labelClass}>PESO BRUTO</span>
+                <span className={valClass}>&nbsp;</span>
+              </div>
+              <div className="col-span-2 px-1.5 py-0.5">
+                <span className={labelClass}>PESO LÍQUIDO</span>
+                <span className={valClass}>&nbsp;</span>
               </div>
             </div>
           </div>
 
           {/* DADOS DOS PRODUTOS / SERVIÇOS */}
-          <div className="mt-1 border-2 border-black overflow-x-auto print:overflow-visible">
-            <div className="bg-gray-200 px-1.5 py-0.5 border-b border-black font-bold uppercase text-[8px]">
-              Dados dos Produtos / Serviços
-            </div>
-            <table className="w-full text-[8px] border-collapse">
+          <div className={sectionHeaderClass}>DADOS DOS PRODUTOS / SERVIÇOS</div>
+          <div className="border border-black overflow-x-auto print:overflow-visible">
+            <table className="w-full table-fixed text-[7.5px] border-collapse">
               <thead>
-                <tr className="border-b border-black bg-gray-50 text-[7px] uppercase">
-                  <th className="p-1 text-left border-r border-black">Cód. Prod</th>
-                  <th className="p-1 text-left border-r border-black">Descrição do Produto</th>
-                  <th className="p-1 text-center border-r border-black">NCM</th>
-                  <th className="p-1 text-center border-r border-black">CFOP</th>
-                  <th className="p-1 text-center border-r border-black">UN</th>
-                  <th className="p-1 text-right border-r border-black">Qtd</th>
-                  <th className="p-1 text-right border-r border-black">Vlr Unit</th>
-                  <th className="p-1 text-right border-r border-black">Vlr Total</th>
-                  <th className="p-1 text-right border-r border-black">BC ICMS</th>
-                  <th className="p-1 text-right">Alíq %</th>
+                <tr className="border-b border-black text-[6.5px] uppercase font-bold text-black">
+                  <th className="w-[26%] px-1 py-1 text-left border-r border-black">DESCRIÇÃO DO PRODUTO / SERVIÇO</th>
+                  <th className="w-[9%] px-1 py-1 text-left border-r border-black">CST / CFOP</th>
+                  <th className="w-[8%] px-1 py-1 text-right border-r border-black">QTD / UN</th>
+                  <th className="w-[8%] px-1 py-1 text-right border-r border-black">VLR UNIT</th>
+                  <th className="w-[8%] px-1 py-1 text-right border-r border-black">VLR TOTAL</th>
+                  <th className="w-[13%] px-1 py-1 text-left border-r border-black">BASES DE CÁLCULO</th>
+                  <th className="w-[15%] px-1 py-1 text-left border-r border-black">ALÍQUOTAS</th>
+                  <th className="w-[13%] px-1 py-1 text-left">VALOR DOS TRIBUTOS</th>
                 </tr>
               </thead>
               <tbody>
-                {dados.itens.map((item, idx) => (
-                  <tr key={idx} className="border-b border-gray-300 last:border-b-0 font-mono">
-                    <td className="p-1 border-r border-black text-left">{item.codigo || `PRD-${idx + 1}`}</td>
-                    <td className="p-1 border-r border-black text-left font-sans font-semibold">{item.descricao}</td>
-                    <td className="p-1 border-r border-black text-center">{item.ncm || '8708.29.99'}</td>
-                    <td className="p-1 border-r border-black text-center">{item.cfop || '5102'}</td>
-                    <td className="p-1 border-r border-black text-center">{item.unidade || 'UN'}</td>
-                    <td className="p-1 border-r border-black text-right">{item.quantidade}</td>
-                    <td className="p-1 border-r border-black text-right">{fmtNum(item.valorUnitario)}</td>
-                    <td className="p-1 border-r border-black text-right font-bold">{fmtNum(item.valorTotal)}</td>
-                    <td className="p-1 border-r border-black text-right">{fmtNum(item.valorTotal)}</td>
-                    <td className="p-1 text-right">{(item.icmsAliquota || 0).toFixed(1)}%</td>
-                  </tr>
-                ))}
+                {itensCalculados.map(
+                  ({ item, cstFormatado, aliqIcms, bcIcms, vlrIcms, aliqIpi, bcIpi, vlrIpi }, idx) => {
+                    const ncmLimpo = (item.ncm || '87082999').replace(/\D/g, '');
+                    return (
+                      <tr key={idx} className="border-b border-black last:border-b-0 align-top">
+                        <td className="px-1 py-1 border-r border-black break-words">
+                          <div className="leading-snug">
+                            {item.codigo || `PRD-${idx + 1}`} - {item.descricao}
+                          </div>
+                          <div className="text-[7px] text-right font-mono mt-0.5">
+                            [NCM {ncmLimpo}]
+                          </div>
+                        </td>
+                        <td className="px-1 py-1 border-r border-black font-mono text-[7px]">
+                          <TributosLinha label="CST" valor={cstFormatado} />
+                          <TributosLinha label="CFOP" valor={item.cfop || '5102'} />
+                        </td>
+                        <td className="px-1 py-1 border-r border-black text-right font-mono">
+                          <div>{fmtNum(item.quantidade, 3)}</div>
+                          <div className="text-[7px]">[{item.unidade || 'UN'}]</div>
+                        </td>
+                        <td className="px-1 py-1 border-r border-black text-right font-mono">
+                          {fmtNum(item.valorUnitario)}
+                        </td>
+                        <td className="px-1 py-1 border-r border-black text-right font-mono">
+                          {fmtNum(item.valorTotal)}
+                        </td>
+                        <td className="px-1 py-1 border-r border-black text-[6.8px]">
+                          <TributosLinha label="ICMS" valor={fmtNum(bcIcms)} />
+                          <TributosLinha label="IBS / CBS" />
+                          <TributosLinha label="IS" />
+                          <TributosLinha label="IPI" valor={fmtNum(bcIpi)} />
+                        </td>
+                        <td className="px-1 py-1 border-r border-black text-[6.8px]">
+                          <TributosLinha label="ICMS" valor={`${fmtNum(aliqIcms)}% / CBS`} />
+                          <TributosLinha label="IBS UF" valor={`/ IPI ${fmtNum(aliqIpi)}%`} />
+                          <TributosLinha label="IBS MUN" valor="/ IS" />
+                        </td>
+                        <td className="px-1 py-1 text-[6.8px]">
+                          <TributosLinha label="ICMS" valor={`${fmtNum(vlrIcms)} / CBS`} />
+                          <TributosLinha label="IBS UF" valor={`/ IPI ${fmtNum(vlrIpi)}`} />
+                          <TributosLinha label="IBS MUN" valor="/ IS" />
+                        </td>
+                      </tr>
+                    );
+                  },
+                )}
               </tbody>
             </table>
           </div>
 
           {/* DADOS ADICIONAIS */}
-          <div className="mt-1 border-2 border-black">
-            <div className="bg-gray-200 px-1.5 py-0.5 border-b border-black font-bold uppercase text-[8px]">
-              Dados Adicionais
+          <div className={sectionHeaderClass}>DADOS ADICIONAIS</div>
+          <div className="grid grid-cols-12 border border-black min-h-[70px]">
+            <div className="col-span-8 px-1.5 py-1 border-r border-black flex flex-col justify-between">
+              <div>
+                <span className={labelClass}>INFORMAÇÕES COMPLEMENTARES</span>
+                <p className="text-[7.5px] uppercase leading-snug">{infoComplementarTexto}</p>
+              </div>
+              <p className="mt-2 text-[7px] text-gray-700 font-mono">
+                {dados.finalidade === 4 ? 'Devolução ref:' : 'Venda ref:'} {dados.vendaNumero}
+              </p>
             </div>
-            <div className="p-1.5 text-[8px] text-gray-800 leading-normal min-h-[45px]">
-              <p><strong>Informações Complementares:</strong> {dados.informacoesAdicionais || 'Documento emitido por ME ou EPP optante pelo Simples Nacional. Não gera direito a crédito fiscal de IPI.'}</p>
-              <p className="mt-1 text-gray-600 font-mono">{dados.finalidade === 4 ? 'Devolução ref:' : 'Venda ref:'} {dados.vendaNumero} | Emissor: PULO DO GATO | Regime Especial ICMS MS</p>
+            <div className="col-span-4 px-1.5 py-1">
+              <span className={labelClass}>RESERVADO AO FISCO</span>
             </div>
           </div>
-
         </div>
-
       </div>
     </div>
   );

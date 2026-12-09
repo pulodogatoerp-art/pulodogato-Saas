@@ -105,10 +105,53 @@ describe('DanfeModal (impressão isolada)', () => {
     expect(screen.getByText('DEVOLUÇÃO (finNFe 4)')).toBeInTheDocument();
     expect(screen.getByText(/Chave da NF-e Referenciada \(Devolução\):/)).toBeInTheDocument();
     expect(screen.getByText(/Devolução ref: DEV-00042/)).toBeInTheDocument();
+    expect(screen.getByText(/RECEBEMOS DE PULO DO GATO AUTOPECAS LTDA/)).toBeInTheDocument();
+    expect(screen.getByText('CÓDIGO DO REGIME TRIBUTÁRIO')).toBeInTheDocument();
+    expect(screen.getByText('1 - SIMPLES NACIONAL')).toBeInTheDocument();
+    expect(screen.getByText('TOTAL DO ICMS / IPI')).toBeInTheDocument();
+    expect(screen.getByText('TOTAL DO IBS / CBS / IS')).toBeInTheDocument();
+    expect(screen.getByText('RESERVADO AO FISCO')).toBeInTheDocument();
+    expect(screen.getByText('[NCM 84212300]')).toBeInTheDocument();
+    expect(screen.getByText('SEM VALIDADE FISCAL')).toBeInTheDocument();
 
     unmount();
     expect(document.body.classList.contains('printing-danfe')).toBe(false);
     appShell.remove();
+  });
+
+  it('oculta marca d’água SEM VALIDADE FISCAL em produção e zera destaque ICMS no Simples Nacional (CSOSN 102)', () => {
+    const dadosProducao: NFeVendaData = {
+      ...dadosDevolucaoMock,
+      finalidade: 1,
+      ambiente: 'producao',
+      emitente: {
+        ...dadosDevolucaoMock.emitente,
+        regimeTributario: '1',
+      },
+      itens: [
+        {
+          id: 'item-1',
+          codigo: '2000000000001',
+          descricao: 'COND TOYOTA HILUX 2.8 DIESEL 2016 IMP.',
+          ncm: '84159090',
+          cfop: '5405',
+          csosn: '102',
+          unidade: 'CX',
+          quantidade: 1,
+          valorUnitario: 690,
+          valorTotal: 690,
+          icmsAliquota: 17,
+        },
+      ],
+      totalProdutos: 690,
+      totalVenda: 690,
+    };
+
+    render(<DanfeModal dados={dadosProducao} resultado={resultadoMock} onClose={() => {}} />);
+
+    expect(screen.queryByText('SEM VALIDADE FISCAL')).not.toBeInTheDocument();
+    expect(screen.getByText('0102')).toBeInTheDocument();
+    expect(screen.getByText('0,00% / CBS')).toBeInTheDocument();
   });
 
   it('define título específico da NF-e de devolução durante window.print e restaura em seguida', () => {
