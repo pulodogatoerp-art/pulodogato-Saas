@@ -201,7 +201,8 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
         </div>
 
         {/* Corpo do DANFE no Layout Padrão SEFAZ 2026 (Folha A4) */}
-        <div className="relative p-4 sm:p-5 text-[8.5px] leading-tight font-sans bg-white text-black print:p-0">
+        <div className="overflow-x-auto print:overflow-visible bg-white">
+          <div className="relative min-w-[740px] print:min-w-0 p-4 sm:p-5 text-[8.5px] leading-tight font-sans bg-white text-black print:p-0">
           {isHomologacao && (
             <div
               aria-hidden="true"
@@ -214,23 +215,23 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           )}
 
           {/* CANHOTO DESTACÁVEL */}
-          <div className="grid grid-cols-12 border border-black">
-            <div className="col-span-10 border-r border-black flex flex-col">
+          <div style={{ display: 'grid', gridTemplateColumns: '84% 16%' }} className="border border-black">
+            <div className="min-w-0 border-r border-black flex flex-col">
               <div className="px-1.5 py-1 border-b border-black">
                 <p className="text-[7px] font-bold uppercase text-black leading-tight">
                   RECEBEMOS DE {razaoSocialEmitente} OS PRODUTOS/SERVIÇOS CONSTANTES DA NOTA FISCAL ELETRÔNICA INDICADA AO LADO
                 </p>
               </div>
-              <div className="grid grid-cols-12 flex-1">
-                <div className="col-span-4 border-r border-black px-1.5 py-1 min-h-[26px]">
+              <div style={{ display: 'grid', gridTemplateColumns: '30% 70%' }} className="flex-1">
+                <div className="min-w-0 border-r border-black px-1.5 py-1 min-h-[28px]">
                   <span className={labelClass}>DATA DE RECEBIMENTO</span>
                 </div>
-                <div className="col-span-8 px-1.5 py-1 min-h-[26px]">
+                <div className="min-w-0 px-1.5 py-1 min-h-[28px]">
                   <span className={labelClass}>IDENTIFICAÇÃO E ASSINATURA DO RECEBEDOR</span>
                 </div>
               </div>
             </div>
-            <div className="col-span-2 px-1.5 py-1 flex flex-col items-center justify-center text-center">
+            <div className="min-w-0 px-1.5 py-1 flex flex-col items-center justify-center text-center">
               <span className="font-bold text-[10px]">NF-e</span>
               <span className="text-[8.5px] font-semibold">Nº {dados.numero}</span>
               <span className="text-[8px]">SÉRIE {dados.serie}</span>
@@ -240,9 +241,9 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           <div className="border-t border-dashed border-black my-2" />
 
           {/* TOPO: Emitente | DANFE | Código de Barras & Chave */}
-          <div className="grid grid-cols-12 border border-black">
+          <div style={{ display: 'grid', gridTemplateColumns: '42% 18% 40%' }} className="border border-black">
             {/* Emitente */}
-            <div className="col-span-12 sm:col-span-5 print:col-span-5 p-1.5 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black flex items-center gap-2">
+            <div className="min-w-0 p-1.5 border-r border-black flex items-center gap-2">
               <div className="w-14 h-16 border border-gray-300 shrink-0 flex items-center justify-center overflow-hidden bg-white">
                 <img
                   src={logoGAutopecas}
@@ -267,7 +268,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
             </div>
 
             {/* Identificação DANFE */}
-            <div className="col-span-6 sm:col-span-2 print:col-span-2 p-1.5 border-b sm:border-b-0 print:border-b-0 sm:border-r print:border-r border-black text-center flex flex-col justify-between">
+            <div className="min-w-0 p-1.5 border-r border-black text-center flex flex-col justify-between">
               <div>
                 <h2 className="font-bold text-[12px] tracking-wide">DANFE</h2>
                 <p className="text-[6.5px] uppercase leading-tight mt-0.5">
@@ -278,7 +279,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
                 <span className="inline-flex items-center justify-center border border-black font-bold text-xs w-6 h-6">
                   1
                 </span>
-                <div className="flex justify-center gap-2 text-[6.5px] mt-0.5 leading-tight">
+                <div className="flex justify-center gap-2 text-[6.5px] mt-0.5 leading-tight whitespace-nowrap">
                   <span>0 - ENTRADA</span>
                   <span>1 - SAÍDA</span>
                 </div>
@@ -290,7 +291,7 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
             </div>
 
             {/* Código de Barras & Chave de Acesso */}
-            <div className="col-span-6 sm:col-span-5 print:col-span-5 p-1.5 flex flex-col justify-between">
+            <div className="min-w-0 p-1.5 flex flex-col justify-between">
               <div className="bg-white">
                 <BarcodeSvg value={resultado.chaveAcesso} />
               </div>
@@ -311,12 +312,12 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
 
           {/* FAIXAS FISCAIS DO CABEÇALHO */}
           <div className="border-x border-b border-black">
-            <div className="grid grid-cols-12 border-b border-black">
-              <div className="col-span-7 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '58% 42%' }} className="border-b border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>NATUREZA DA OPERAÇÃO</span>
                 <span className={valClass}>{dados.naturezaOperacao}</span>
               </div>
-              <div className="col-span-5 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>PROTOCOLO DE AUTORIZAÇÃO DE USO</span>
                 <span className={`${valClass} block text-right font-mono`}>
                   {isHomologacao
@@ -328,27 +329,27 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
               </div>
             </div>
 
-            <div className="grid grid-cols-12 border-b border-black">
-              <div className="col-span-4 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '34% 34% 32%' }} className="border-b border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>INSCRIÇÃO ESTADUAL</span>
                 <span className={valClass}>{dados.emitente.ie || 'ISENTO'}</span>
               </div>
-              <div className="col-span-4 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>INSCRIÇÃO ESTADUAL DO SUBSTITUTO TRIBUTÁRIO</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-4 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>CNPJ / CPF</span>
                 <span className={`${valClass} block text-right font-mono`}>{dados.emitente.cnpj}</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-12">
-              <div className="col-span-5 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '45% 55%' }}>
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>CÓDIGO DO REGIME TRIBUTÁRIO</span>
                 <span className={valClass}>{crtLabel}</span>
               </div>
-              <div className="col-span-7 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>TIPO DE REGIME DE APURAÇÃO DO IBS E DA CBS</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
@@ -369,58 +370,58 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           {/* DESTINATÁRIO / REMETENTE */}
           <div className={sectionHeaderClass}>DESTINATÁRIO / REMETENTE</div>
           <div className="border border-black">
-            <div className="grid grid-cols-12 border-b border-black">
-              <div className="col-span-7 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '58% 25% 17%' }} className="border-b border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>NOME / RAZÃO SOCIAL</span>
                 <span className={valClass}>{dados.destinatario.nome}</span>
               </div>
-              <div className="col-span-3 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>CNPJ / CPF</span>
                 <span className={`${valClass} font-mono`}>{dados.destinatario.cpfCnpj || '—'}</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>DATA DE EMISSÃO</span>
                 <span className={valClass}>{dados.dataEmissao.toLocaleDateString('pt-BR')}</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-12 border-b border-black">
-              <div className="col-span-6 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '48% 18% 17% 17%' }} className="border-b border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>ENDEREÇO</span>
                 <span className={valClass}>{dados.destinatario.endereco || 'Não informado'}</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>BAIRRO / DISTRITO</span>
                 <span className={valClass}>{dados.destinatario.bairro || 'Centro'}</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>CEP</span>
                 <span className={`${valClass} font-mono`}>{dados.destinatario.cep || '79000-000'}</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>DATA DE ENTRADA / SAÍDA</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-12">
-              <div className="col-span-5 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '40% 18% 7% 18% 17%' }}>
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>MUNICÍPIO</span>
                 <span className={valClass}>{dados.destinatario.cidade || 'Campo Grande'}</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>FONE / FAX</span>
                 <span className={valClass}>{dados.destinatario.telefone || '\u00A0'}</span>
               </div>
-              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>UF</span>
                 <span className={valClass}>{dados.destinatario.uf || 'MS'}</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>INSCRIÇÃO ESTADUAL</span>
                 <span className={valClass}>{dados.destinatario.ie || '\u00A0'}</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>HORA DE SAÍDA</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
@@ -430,24 +431,24 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           {/* TOTAL DOS PRODUTOS E TOTAL DA NOTA */}
           <div className={sectionHeaderClass}>TOTAL DOS PRODUTOS E TOTAL DA NOTA</div>
           <div className="border border-black">
-            <div className="grid grid-cols-5 border-b border-black">
-              <div className="px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }} className="border-b border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>VALOR TOTAL DOS PRODUTOS</span>
                 <span className={`${valClass} font-mono`}>{fmtNum(dados.totalProdutos)}</span>
               </div>
-              <div className="px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>VALOR DO FRETE</span>
                 <span className={`${valClass} font-mono`}>{fmtNum(dados.freteValor)}</span>
               </div>
-              <div className="px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>VALOR DO SEGURO</span>
                 <span className={`${valClass} font-mono`}>0,00</span>
               </div>
-              <div className="px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>DESCONTO</span>
                 <span className={`${valClass} font-mono`}>{fmtNum(descontoNota)}</span>
               </div>
-              <div className="px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>OUTRAS DESPESAS</span>
                 <span className={`${valClass} font-mono`}>0,00</span>
               </div>
@@ -460,24 +461,24 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
 
           {/* TOTAL DO ICMS / IPI */}
           <div className={sectionHeaderClass}>TOTAL DO ICMS / IPI</div>
-          <div className="grid grid-cols-5 border border-black">
-            <div className="px-1.5 py-0.5 border-r border-black">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }} className="border border-black">
+            <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
               <span className={labelClass}>BASE DE CÁLCULO DO ICMS</span>
               <span className={`${valClass} font-mono`}>{fmtNum(totalBaseIcms)}</span>
             </div>
-            <div className="px-1.5 py-0.5 border-r border-black">
+            <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
               <span className={labelClass}>VALOR DO ICMS</span>
               <span className={`${valClass} font-mono`}>{fmtNum(totalICMS)}</span>
             </div>
-            <div className="px-1.5 py-0.5 border-r border-black">
+            <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
               <span className={labelClass}>BASE DE CÁLCULO DO ICMS ST</span>
               <span className={`${valClass} font-mono`}>0,00</span>
             </div>
-            <div className="px-1.5 py-0.5 border-r border-black">
+            <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
               <span className={labelClass}>VALOR DO ICMS ST</span>
               <span className={`${valClass} font-mono`}>0,00</span>
             </div>
-            <div className="px-1.5 py-0.5">
+            <div className="min-w-0 px-1.5 py-0.5">
               <span className={labelClass}>VALOR DO IPI</span>
               <span className={`${valClass} font-mono`}>{fmtNum(totalIPI)}</span>
             </div>
@@ -485,20 +486,20 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
 
           {/* TOTAL DO IBS / CBS / IS */}
           <div className={sectionHeaderClass}>TOTAL DO IBS / CBS / IS</div>
-          <div className="grid grid-cols-4 border border-black">
-            <div className="px-1.5 py-0.5 border-r border-black min-h-[24px]">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} className="border border-black">
+            <div className="min-w-0 px-1.5 py-0.5 border-r border-black min-h-[24px]">
               <span className={labelClass}>VALOR DA CBS</span>
               <span className={valClass}>&nbsp;</span>
             </div>
-            <div className="px-1.5 py-0.5 border-r border-black min-h-[24px]">
+            <div className="min-w-0 px-1.5 py-0.5 border-r border-black min-h-[24px]">
               <span className={labelClass}>VALOR DO IBS UF</span>
               <span className={valClass}>&nbsp;</span>
             </div>
-            <div className="px-1.5 py-0.5 border-r border-black min-h-[24px]">
+            <div className="min-w-0 px-1.5 py-0.5 border-r border-black min-h-[24px]">
               <span className={labelClass}>VALOR DO IBS MUNICÍPIO</span>
               <span className={valClass}>&nbsp;</span>
             </div>
-            <div className="px-1.5 py-0.5 min-h-[24px]">
+            <div className="min-w-0 px-1.5 py-0.5 min-h-[24px]">
               <span className={labelClass}>VALOR DO IMPOSTO SELETIVO</span>
               <span className={valClass}>&nbsp;</span>
             </div>
@@ -507,76 +508,76 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           {/* TRANSPORTADOR / VOLUMES TRANSPORTADOS */}
           <div className={sectionHeaderClass}>TRANSPORTADOR / VOLUMES TRANSPORTADOS</div>
           <div className="border border-black">
-            <div className="grid grid-cols-12 border-b border-black">
-              <div className="col-span-4 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '34% 22% 13% 10% 6% 15%' }} className="border-b border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>RAZÃO SOCIAL</span>
                 <span className={valClass}>{dados.freteTransportadora || '\u00A0'}</span>
               </div>
-              <div className="col-span-3 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>FRETE POR CONTA</span>
                 <span className={valClass}>
                   {FRETE_LABELS[dados.freteModalidade] || '9 - Sem Ocorrência de Transporte'}
                 </span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>CÓDIGO ANTT</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>PLACA DO VEÍCULO</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>UF</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-1 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>CNPJ / CPF</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-12 border-b border-black">
-              <div className="col-span-6 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: '48% 27% 8% 17%' }} className="border-b border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>ENDEREÇO</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-3 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>MUNICÍPIO</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-1 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>UF</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>INSCRIÇÃO ESTADUAL</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-12">
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))' }}>
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>QUANTIDADE</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>ESPÉCIE</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>MARCA</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>NUMERAÇÃO</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5 border-r border-black">
+              <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>PESO BRUTO</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
-              <div className="col-span-2 px-1.5 py-0.5">
+              <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>PESO LÍQUIDO</span>
                 <span className={valClass}>&nbsp;</span>
               </div>
@@ -653,8 +654,8 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
 
           {/* DADOS ADICIONAIS */}
           <div className={sectionHeaderClass}>DADOS ADICIONAIS</div>
-          <div className="grid grid-cols-12 border border-black min-h-[70px]">
-            <div className="col-span-8 px-1.5 py-1 border-r border-black flex flex-col justify-between">
+          <div style={{ display: 'grid', gridTemplateColumns: '65% 35%' }} className="border border-black min-h-[70px]">
+            <div className="min-w-0 px-1.5 py-1 border-r border-black flex flex-col justify-between">
               <div>
                 <span className={labelClass}>INFORMAÇÕES COMPLEMENTARES</span>
                 <p className="text-[7.5px] uppercase leading-snug">{infoComplementarTexto}</p>
@@ -663,9 +664,10 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
                 {dados.finalidade === 4 ? 'Devolução ref:' : 'Venda ref:'} {dados.vendaNumero}
               </p>
             </div>
-            <div className="col-span-4 px-1.5 py-1">
+            <div className="min-w-0 px-1.5 py-1">
               <span className={labelClass}>RESERVADO AO FISCO</span>
             </div>
+          </div>
           </div>
         </div>
       </div>
