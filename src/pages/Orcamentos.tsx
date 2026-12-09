@@ -20,6 +20,7 @@ import {
 import DanfeModal from '@/components/DanfeModal';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
 import EtiquetaTransporteModal, { EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
+import CepInput from '@/components/CepInput';
 import { NFeVendaData, NFeResultado, emitirDocumentoFiscal } from '@/services/nfeService';
 import { carregarTodasCategorias } from '@/services/categoriasService';
 import {
@@ -564,6 +565,14 @@ export default function Orcamentos() {
   });
 
   const [emissaoFiscal, setEmissaoFiscal] = useState<'nfce' | 'nfe' | 'nenhum'>('nfce');
+  const [destNfeFechamento, setDestNfeFechamento] = useState({
+    cpfCnpj: '',
+    cep: '',
+    endereco: '',
+    bairro: 'Centro',
+    cidade: 'Campo Grande',
+    uf: 'MS',
+  });
   const [danfeAtivo, setDanfeAtivo] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
   const [etiquetaAtiva, setEtiquetaAtiva] = useState<EtiquetaTransporteProps['dados'] | null>(null);
 
@@ -905,6 +914,47 @@ export default function Orcamentos() {
   const [mpCardLink, setMpCardLink] = useState<string | null>(null);
   const [mpLoading, setMpLoading] = useState(false);
 
+  useEffect(() => {
+    if (!showFinalizarModal || !selectedOrc) return;
+    let cancelled = false;
+    const cidadePadrao = configFiscal?.['empresa_cidade'] || 'Campo Grande';
+    const ufPadrao = configFiscal?.['empresa_uf'] || 'MS';
+    const cepPadrao = configFiscal?.['empresa_cep'] || '79000-000';
+
+    const aplicarCliente = (cpf?: string | null, endereco?: string | null) => {
+      if (cancelled) return;
+      const rawCpf = (cpf || '').trim();
+      setDestNfeFechamento({
+        cpfCnpj: rawCpf.replace(/\D/g, '') === '00000000000' ? '' : rawCpf,
+        cep: cepPadrao,
+        endereco: endereco?.trim() || '',
+        bairro: 'Centro',
+        cidade: cidadePadrao,
+        uf: ufPadrao,
+      });
+    };
+
+    if (clienteFechamento) {
+      aplicarCliente(clienteFechamento.cpf_cnpj, clienteFechamento.endereco);
+    } else if (selectedOrc.cliente_id) {
+      aplicarCliente(selectedOrc.cliente_cpf_cnpj, '');
+      void supabase
+        .from('clientes')
+        .select('cpf_cnpj, endereco')
+        .eq('id', selectedOrc.cliente_id)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (data) aplicarCliente(data.cpf_cnpj || selectedOrc.cliente_cpf_cnpj, data.endereco);
+        });
+    } else {
+      aplicarCliente(selectedOrc.cliente_cpf_cnpj, '');
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showFinalizarModal, selectedOrc?.id, clienteFechamento, configFiscal]);
+
   const finalizarMutation = useMutation({
     mutationFn: async () => {
       if (!selectedOrc || !itensDetail) throw new Error('Dados incompletos');
@@ -1053,12 +1103,12 @@ export default function Orcamentos() {
             },
             destinatario: {
               nome: dadosVenda.cliFinalNome || 'CONSUMIDOR FINAL',
-              cpfCnpj: dadosVenda.cliFinalCpf,
-              endereco: 'Logradouro principal',
-              bairro: 'Centro',
-              cidade: configFiscal?.['empresa_cidade'] || 'Campo Grande',
-              uf: configFiscal?.['empresa_uf'] || 'MS',
-              cep: '79000-000',
+              cpfCnpj: (!isNfce && destNfeFechamento.cpfCnpj.trim()) || dadosVenda.cliFinalCpf,
+              endereco: (!isNfce && destNfeFechamento.endereco.trim()) || 'Logradouro principal',
+              bairro: (!isNfce && destNfeFechamento.bairro.trim()) || 'Centro',
+              cidade: (!isNfce && destNfeFechamento.cidade.trim()) || configFiscal?.['empresa_cidade'] || 'Campo Grande',
+              uf: (!isNfce && destNfeFechamento.uf.trim().toUpperCase()) || configFiscal?.['empresa_uf'] || 'MS',
+              cep: (!isNfce && destNfeFechamento.cep.trim()) || '79000-000',
               telefone: dadosVenda.cliFinalTel,
             },
             itens: itensDetail.map((it, idx) => ({
@@ -1081,6 +1131,8 @@ export default function Orcamentos() {
 
           const resultado = await emitirDocumentoFiscal(docData, configFiscal?.['nfe_focus_token']);
           queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
+          queryClient.invalidateQueries({ queryKey: ['configuracoes'] });
+          queryClient.invalidateQueries({ queryKey: ['configuracoes-fiscal'] });
           setDanfeAtivo({ dados: docData, resultado });
           toast({
             title: isNfce ? `Venda ${dadosVenda.numero} finalizada e NFC-e emitida!` : `Venda ${dadosVenda.numero} finalizada e NF-e emitida!`,
@@ -1107,6 +1159,33 @@ export default function Orcamentos() {
     setSelectedId(id);
     setView('detail');
   };
+
+  const modaisFiscais = (
+    <>
+      {danfeAtivo && danfeAtivo.resultado.tipo === 'nfce' && (
+        <DanfeNfceModal
+          dados={danfeAtivo.dados}
+          resultado={danfeAtivo.resultado}
+          onClose={() => setDanfeAtivo(null)}
+        />
+      )}
+
+      {danfeAtivo && danfeAtivo.resultado.tipo === 'nfe' && (
+        <DanfeModal
+          dados={danfeAtivo.dados}
+          resultado={danfeAtivo.resultado}
+          onClose={() => setDanfeAtivo(null)}
+        />
+      )}
+
+      {etiquetaAtiva && (
+        <EtiquetaTransporteModal
+          dados={etiquetaAtiva}
+          onClose={() => setEtiquetaAtiva(null)}
+        />
+      )}
+    </>
+  );
 
   /* ---------------------------------------------------------------- */
   /* LIST VIEW                                                         */
@@ -1199,6 +1278,7 @@ export default function Orcamentos() {
             loading={deleting}
           />
         )}
+        {modaisFiscais}
       </div>
     );
   }
@@ -1414,7 +1494,7 @@ export default function Orcamentos() {
           return (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
               <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setShowWaModal(false)} />
-              <div className="relative bg-background rounded-2xl shadow-lg w-full max-w-md animate-fade-in max-h-[90vh] overflow-y-auto">
+              <div className="relative bg-background rounded-2xl shadow-lg w-full max-w-lg animate-fade-in max-h-[90vh] overflow-y-auto">
                 <div className="flex items-center justify-between px-6 py-4 border-b sticky top-0 bg-background rounded-t-2xl z-10">
                   <div className="flex items-center gap-3">
                     <div className="h-9 w-9 rounded-xl flex items-center justify-center" style={{ background: '#25D366' }}>
@@ -1486,7 +1566,7 @@ export default function Orcamentos() {
         {showFinalizarModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => { setShowFinalizarModal(false); setMpPixData(null); setMpInstallments([]); setMpCardLink(null); }} />
-            <div className="relative bg-background rounded-2xl shadow-lg w-full max-w-md animate-fade-in max-h-[90vh] overflow-y-auto">
+            <div className="relative bg-background rounded-2xl shadow-lg w-full max-w-lg animate-fade-in max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between px-6 py-4 border-b sticky top-0 bg-background rounded-t-2xl z-10">
                 <h2 className="font-bold text-lg">Finalizar Venda</h2>
                 <button onClick={() => { setShowFinalizarModal(false); setMpPixData(null); setMpInstallments([]); setMpCardLink(null); }} className="p-1.5 rounded-lg hover:bg-muted transition-colors">
@@ -1608,39 +1688,142 @@ export default function Orcamentos() {
                 </div>
 
                 {/* Opções de Emissão Fiscal */}
-                <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 space-y-2">
+                <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 space-y-3">
                   <p className="text-xs font-semibold uppercase tracking-wide text-primary flex items-center gap-1.5">
-                    <Receipt size={14} /> Emissão Fiscal no Fechamento
+                    <Receipt size={14} /> Emissão Fiscal na Finalização
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <label className={cn(
-                      "flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-colors",
-                      emissaoFiscal === 'nfce' ? "border-emerald-500 bg-emerald-500/10 font-semibold text-emerald-800 dark:text-emerald-300" : "hover:bg-muted"
+                      "flex flex-col gap-0.5 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors",
+                      emissaoFiscal === 'nfce'
+                        ? "border-emerald-500 bg-emerald-500/10 font-semibold text-emerald-800 dark:text-emerald-300"
+                        : "bg-background hover:bg-muted"
                     )}>
-                      <input
-                        type="radio"
-                        name="emissaoFiscal"
-                        checked={emissaoFiscal === 'nfce'}
-                        onChange={() => setEmissaoFiscal('nfce')}
-                        className="accent-emerald-600"
-                      />
-                      <span>🧾 Cupom Fiscal (NFC-e)</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name="emissaoFiscal"
+                          checked={emissaoFiscal === 'nfce'}
+                          onChange={() => setEmissaoFiscal('nfce')}
+                          className="accent-emerald-600"
+                        />
+                        <span>Cupom (NFC-e)</span>
+                      </div>
+                      <span className="text-[10px] font-normal text-muted-foreground pl-5">Mod. 65 · Balcão</span>
                     </label>
 
                     <label className={cn(
-                      "flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-colors",
-                      emissaoFiscal === 'nenhum' ? "border-muted-foreground/40 bg-muted font-semibold" : "hover:bg-muted"
+                      "flex flex-col gap-0.5 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors",
+                      emissaoFiscal === 'nfe'
+                        ? "border-primary bg-primary/10 font-semibold text-primary"
+                        : "bg-background hover:bg-muted"
                     )}>
-                      <input
-                        type="radio"
-                        name="emissaoFiscal"
-                        checked={emissaoFiscal === 'nenhum'}
-                        onChange={() => setEmissaoFiscal('nenhum')}
-                        className="accent-muted-foreground"
-                      />
-                      <span>Não emitir</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name="emissaoFiscal"
+                          checked={emissaoFiscal === 'nfe'}
+                          onChange={() => setEmissaoFiscal('nfe')}
+                          className="accent-primary"
+                        />
+                        <span>Nota Fiscal (NF-e)</span>
+                      </div>
+                      <span className="text-[10px] font-normal text-muted-foreground pl-5">Mod. 55 · A4</span>
+                    </label>
+
+                    <label className={cn(
+                      "flex flex-col gap-0.5 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors",
+                      emissaoFiscal === 'nenhum'
+                        ? "border-muted-foreground/50 bg-muted font-semibold"
+                        : "bg-background hover:bg-muted"
+                    )}>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name="emissaoFiscal"
+                          checked={emissaoFiscal === 'nenhum'}
+                          onChange={() => setEmissaoFiscal('nenhum')}
+                          className="accent-muted-foreground"
+                        />
+                        <span>Não emitir</span>
+                      </div>
+                      <span className="text-[10px] font-normal text-muted-foreground pl-5">Apenas venda</span>
                     </label>
                   </div>
+
+                  {emissaoFiscal === 'nfe' && (
+                    <div className="pt-2 border-t border-primary/20 space-y-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Dados do Destinatário (NF-e Mod. 55)
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1">CPF / CNPJ</label>
+                          <input
+                            type="text"
+                            value={destNfeFechamento.cpfCnpj}
+                            onChange={e => setDestNfeFechamento(d => ({ ...d, cpfCnpj: e.target.value }))}
+                            placeholder="000.000.000-00"
+                            className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1">CEP (Busca Automática)</label>
+                          <CepInput
+                            name="fechamento_nfe_cep"
+                            value={destNfeFechamento.cep}
+                            onChange={cep => setDestNfeFechamento(d => ({ ...d, cep }))}
+                            inputClassName="px-2.5 py-1.5 text-xs"
+                            onEnderecoEncontrado={end => {
+                              const endMontado = [end.logradouro, end.bairro].filter(Boolean).join(' - ');
+                              setDestNfeFechamento(d => ({
+                                ...d,
+                                cep: end.cep,
+                                endereco: endMontado || d.endereco,
+                                bairro: end.bairro || d.bairro,
+                                cidade: end.cidade || d.cidade,
+                                uf: end.uf || d.uf,
+                              }));
+                            }}
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-medium mb-1">Endereço / Logradouro</label>
+                          <input
+                            type="text"
+                            value={destNfeFechamento.endereco}
+                            onChange={e => setDestNfeFechamento(d => ({ ...d, endereco: e.target.value }))}
+                            placeholder="Rua, número e bairro"
+                            className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1">Cidade</label>
+                          <input
+                            type="text"
+                            value={destNfeFechamento.cidade}
+                            onChange={e => setDestNfeFechamento(d => ({ ...d, cidade: e.target.value }))}
+                            className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium mb-1">UF</label>
+                          <input
+                            type="text"
+                            maxLength={2}
+                            value={destNfeFechamento.uf}
+                            onChange={e => setDestNfeFechamento(d => ({ ...d, uf: e.target.value.toUpperCase() }))}
+                            className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs uppercase font-mono"
+                          />
+                        </div>
+                      </div>
+                      {!destNfeFechamento.cpfCnpj.trim() && (
+                        <p className="text-[11px] text-amber-600 font-medium">
+                          Recomendado informar o CPF/CNPJ do cliente para emissão de NF-e (Mod. 55).
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* MercadoPago Pix - Generate QR Code */}
@@ -1848,7 +2031,14 @@ export default function Orcamentos() {
                   {finalizarMutation.isPending ? (
                     <span className="flex items-center justify-center gap-2"><Loader2 size={15} className="animate-spin" /> Finalizando...</span>
                   ) : (
-                    <span className="flex items-center justify-center gap-2"><ShoppingCart size={15} /> Confirmar Venda</span>
+                    <span className="flex items-center justify-center gap-2">
+                      <ShoppingCart size={15} />
+                      {emissaoFiscal === 'nfce'
+                        ? 'Confirmar e Emitir NFC-e'
+                        : emissaoFiscal === 'nfe'
+                          ? 'Confirmar e Emitir NF-e'
+                          : 'Confirmar Venda'}
+                    </span>
                   )}
                 </button>
               </div>
@@ -1862,6 +2052,7 @@ export default function Orcamentos() {
             loading={deleting}
           />
         )}
+        {modaisFiscais}
       </div>
     );
   }
@@ -2294,29 +2485,7 @@ export default function Orcamentos() {
         </div>
       </div>
 
-      {/* Modais de Impressão Fiscal */}
-      {danfeAtivo && danfeAtivo.resultado.tipo === 'nfce' && (
-        <DanfeNfceModal
-          dados={danfeAtivo.dados}
-          resultado={danfeAtivo.resultado}
-          onClose={() => setDanfeAtivo(null)}
-        />
-      )}
-
-      {danfeAtivo && danfeAtivo.resultado.tipo === 'nfe' && (
-        <DanfeModal
-          dados={danfeAtivo.dados}
-          resultado={danfeAtivo.resultado}
-          onClose={() => setDanfeAtivo(null)}
-        />
-      )}
-
-      {etiquetaAtiva && (
-        <EtiquetaTransporteModal
-          dados={etiquetaAtiva}
-          onClose={() => setEtiquetaAtiva(null)}
-        />
-      )}
+      {modaisFiscais}
     </div>
   );
 }
