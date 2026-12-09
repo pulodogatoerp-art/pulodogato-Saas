@@ -223,3 +223,50 @@
     display: table-header-group;
   }
 }
+
+@page etiqueta-100x150 {
+  size: 100mm 150mm;
+  margin: 2mm;
+}
+
+@media print {
+  html:has(body.printing-etiqueta),
+  body.printing-etiqueta,
+  body:has(.etiqueta-print-portal) {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-etiqueta > *:not(.etiqueta-print-portal),
+  body:has(.etiqueta-print-portal) > *:not(.etiqueta-print-portal) {
+    display: none !important;
+  }
+
+  .etiqueta-print-portal {
+    page: etiqueta-100x150;
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .etiqueta-print-sheet {
+    width: 96mm !important;
+    max-width: 96mm !important;
+    margin: 0 auto !important;
+    padding: 2.5mm !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+}

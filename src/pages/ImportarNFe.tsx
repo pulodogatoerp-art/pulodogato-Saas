@@ -4,7 +4,7 @@ import {
   Package, PlusCircle, ArrowUpCircle, Key, DownloadCloud, Search,
   RefreshCw, Copy, CheckCircle2, ShieldCheck, Landmark, Plus, Wrench,
   History, Trash2, Eye, Download, Building2, Calendar, DollarSign,
-  Layers, AlertOctagon, ExternalLink, X, RotateCcw, Printer, Receipt
+  Layers, AlertOctagon, ExternalLink, X, RotateCcw, Printer, Receipt, Truck
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,6 +15,7 @@ import ProdutoModal, { ProdutoModalData } from '@/components/ProdutoModal';
 import DevolucaoNFeModal from '@/components/DevolucaoNFeModal';
 import DanfeModal from '@/components/DanfeModal';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
+import EtiquetaTransporteModal, { type EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
 import { getAllVendaNFeRecords, type NFeResultado, type NFeVendaData } from '@/services/nfeService';
 import {
   construirDocumentoParaImpressao,
@@ -117,6 +118,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const [notaParaDevolucao, setNotaParaDevolucao] = useState<{ aberta: boolean; nota?: any | null }>({ aberta: false });
   const [danfeDevolucao, setDanfeDevolucao] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
   const [cupomVisualizacao, setCupomVisualizacao] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
+  const [etiquetaHistorico, setEtiquetaHistorico] = useState<EtiquetaTransporteProps['dados'] | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
@@ -1292,6 +1294,52 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     } else {
       setDanfeDevolucao({ dados: doc.dados, resultado: doc.resultado });
     }
+  };
+
+  const handleAbrirEtiquetaHistorico = (nota: DocumentoFiscalHistorico) => {
+    const { dados, resultado, isNfce } = construirDocumentoParaImpressao(nota, config || {});
+    setEtiquetaHistorico({
+      numeroVenda: dados.vendaNumero,
+      dataEmissao: dados.dataEmissao,
+      chaveNfe: resultado.chaveAcesso,
+      modelo: isNfce ? '65' : '55',
+      numeroNfe: !isNfce ? String(dados.numero) : undefined,
+      numeroNfce: isNfce ? String(dados.numero) : undefined,
+      serie: dados.serie,
+      protocolo: resultado.protocoloAutorizacao,
+      finalidade: dados.finalidade,
+      naturezaOperacao: dados.naturezaOperacao,
+      valorTotal: dados.totalVenda,
+      freteTransportadora: dados.freteTransportadora,
+      freteValor: dados.freteValor,
+      remetente: {
+        nomeFantasia: dados.emitente.nomeFantasia || dados.emitente.razaoSocial || 'Emitente',
+        razaoSocial: dados.emitente.razaoSocial,
+        cnpj: dados.emitente.cnpj,
+        ie: dados.emitente.ie,
+        endereco: dados.emitente.endereco,
+        cidade: dados.emitente.cidade,
+        uf: dados.emitente.uf,
+        cep: dados.emitente.cep,
+        telefone: dados.emitente.telefone,
+      },
+      destinatario: {
+        nome: dados.destinatario.nome,
+        cpfCnpj: dados.destinatario.cpfCnpj,
+        ie: dados.destinatario.ie,
+        endereco: dados.destinatario.endereco,
+        bairro: dados.destinatario.bairro,
+        cidade: dados.destinatario.cidade,
+        uf: dados.destinatario.uf,
+        cep: dados.destinatario.cep,
+        telefone: dados.destinatario.telefone,
+      },
+      itens: dados.itens.map((it) => ({
+        codigo: it.codigo,
+        descricao: it.descricao,
+        quantidade: it.quantidade,
+      })),
+    });
   };
 
   const handleExcluirNota = async (nota: any) => {
@@ -2776,15 +2824,26 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                                 Ver Cupom
                               </button>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleAbrirDocumentoFiscal(nota)}
-                                className="px-2.5 py-1 text-xs font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 rounded-md transition-colors flex items-center gap-1"
-                                title="Visualizar / Imprimir DANFE da NF-e"
-                              >
-                                <Printer size={13} />
-                                DANFE / Imprimir
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAbrirDocumentoFiscal(nota)}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 rounded-md transition-colors flex items-center gap-1"
+                                  title="Visualizar / Imprimir DANFE da NF-e"
+                                >
+                                  <Printer size={13} />
+                                  DANFE / Imprimir
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAbrirEtiquetaHistorico(nota)}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 rounded-md transition-colors flex items-center gap-1"
+                                  title="Imprimir Etiqueta Reduzida para Caixa (Padrão Mercado Livre)"
+                                >
+                                  <Truck size={13} />
+                                  Etiqueta
+                                </button>
+                              </>
                             )}
 
                             {nota.xml_raw && nota.xml_raw.trim().startsWith('<') && (
@@ -3037,6 +3096,14 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
           dados={cupomVisualizacao.dados}
           resultado={cupomVisualizacao.resultado}
           onClose={() => setCupomVisualizacao(null)}
+        />
+      )}
+
+      {/* Etiqueta de Transporte (DANFE Simplificado - Caixa) */}
+      {etiquetaHistorico && (
+        <EtiquetaTransporteModal
+          dados={etiquetaHistorico}
+          onClose={() => setEtiquetaHistorico(null)}
         />
       )}
     </div>

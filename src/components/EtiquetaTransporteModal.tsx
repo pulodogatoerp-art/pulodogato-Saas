@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Printer, X, Truck, Package, MapPin, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Printer, X, Truck, Package, MapPin } from 'lucide-react';
 import logoGAutopecas from '@/assets/logo-g-autopecas.jpg';
 import { formatarChave } from '@/services/nfeService';
 import CepInput from '@/components/CepInput';
@@ -9,7 +10,13 @@ export interface EtiquetaTransporteProps {
     numeroVenda: string;
     dataEmissao: Date;
     chaveNfe?: string;
+    modelo?: '55' | '65';
+    numeroNfe?: string;
     numeroNfce?: string;
+    serie?: string;
+    protocolo?: string;
+    finalidade?: number;
+    naturezaOperacao?: string;
     valorTotal: number;
     freteTransportadora?: string;
     freteValor?: number;
@@ -17,6 +24,7 @@ export interface EtiquetaTransporteProps {
       nomeFantasia: string;
       razaoSocial?: string;
       cnpj?: string;
+      ie?: string;
       endereco?: string;
       cidade?: string;
       uf?: string;
@@ -26,6 +34,7 @@ export interface EtiquetaTransporteProps {
     destinatario: {
       nome: string;
       cpfCnpj?: string;
+      ie?: string;
       endereco?: string;
       bairro?: string;
       cidade?: string;
@@ -51,85 +60,106 @@ function BarcodeEtiqueta({ value }: { value: string }) {
   }
   let x = 6;
   return (
-    <svg viewBox="0 0 280 34" className="w-full h-8 object-contain" preserveAspectRatio="none">
-      <rect width="280" height="34" fill="#fff" />
-      {bars.slice(0, 75).map((width, idx) => {
+    <svg viewBox="0 0 320 42" className="w-full h-10 object-contain" preserveAspectRatio="none">
+      <rect width="320" height="42" fill="#fff" />
+      {bars.slice(0, 92).map((width, idx) => {
         const cx = x;
-        x += width * 2.2 + (idx % 2 === 0 ? 1.2 : 1.8);
-        if (cx > 274) return null;
-        return <rect key={idx} x={cx} y={2} width={width * 1.2} height={30} fill="#000" />;
+        x += width * 2.2 + (idx % 2 === 0 ? 1.2 : 1.7);
+        if (cx > 312) return null;
+        return <rect key={idx} x={cx} y={2} width={width * 1.25} height={38} fill="#000" />;
       })}
     </svg>
   );
 }
 
 export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTransporteProps) {
-  const [transportadora, setTransportadora] = useState(dados.freteTransportadora || 'Transporte Próprio / Motoboy / Correios');
+  const [transportadora, setTransportadora] = useState(
+    dados.freteTransportadora || 'Transporte Próprio / Correios / Balcão',
+  );
   const [volumes, setVolumes] = useState('1 / 1');
   const [peso, setPeso] = useState('');
   const [observacao, setObservacao] = useState('FRÁGIL - AUTOPEÇAS');
+  const [exibirValor, setExibirValor] = useState(true);
+  const [exibirItens, setExibirItens] = useState(true);
+
   const [destNome, setDestNome] = useState(dados.destinatario.nome || 'Consumidor Final');
-  const [destEnd, setDestEnd] = useState(dados.destinatario.endereco || '');
+  const [destEnd, setDestEnd] = useState(
+    [dados.destinatario.endereco, dados.destinatario.bairro].filter(Boolean).join(' - '),
+  );
   const [destCidadeUf, setDestCidadeUf] = useState(
-    [dados.destinatario.cidade, dados.destinatario.uf].filter(Boolean).join(' - ') || 'Campo Grande - MS'
+    [dados.destinatario.cidade, dados.destinatario.uf].filter(Boolean).join(' - ') || 'Campo Grande - MS',
   );
   const [destCep, setDestCep] = useState(dados.destinatario.cep || '');
   const [destTel, setDestTel] = useState(dados.destinatario.telefone || '');
 
   const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-  return (
-    <div className="etiqueta-print-root fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
-      <style dangerouslySetInnerHTML={{ __html: `
-        @media print {
-          @page {
-            size: 100mm 150mm;
-            margin: 3mm;
-          }
-          body * {
-            visibility: hidden !important;
-          }
-          .etiqueta-print-root,
-          .etiqueta-print-root .etiqueta-area,
-          .etiqueta-print-root .etiqueta-area * {
-            visibility: visible !important;
-          }
-          .etiqueta-print-root {
-            position: absolute !important;
-            inset: 0 !important;
-            background: #fff !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            display: block !important;
-          }
-          .etiqueta-area {
-            width: 94mm !important;
-            max-width: 94mm !important;
-            border: 1.5px solid #000 !important;
-            box-shadow: none !important;
-            margin: 0 auto !important;
-            padding: 3mm !important;
-          }
-          .no-print {
-            display: none !important;
-          }
-        }
-      ` }} />
+  useEffect(() => {
+    document.body.classList.add('printing-etiqueta');
+    return () => {
+      document.body.classList.remove('printing-etiqueta');
+    };
+  }, []);
 
-      <div className="relative w-full max-w-lg bg-background rounded-2xl shadow-2xl overflow-hidden my-auto border print:border-none print:shadow-none print:rounded-none">
-        {/* Header de Ações */}
-        <div className="no-print flex items-center justify-between px-5 py-3.5 bg-slate-900 text-white">
+  const chaveLimpa = (dados.chaveNfe || '').replace(/\D/g, '');
+  const modeloDetectado: '55' | '65' =
+    dados.modelo ||
+    (chaveLimpa.length === 44 && chaveLimpa.slice(20, 22) === '65'
+      ? '65'
+      : chaveLimpa.length === 44
+        ? '55'
+        : dados.numeroNfce && !dados.numeroNfe
+          ? '65'
+          : '55');
+
+  const isNfce = modeloDetectado === '65';
+  const temDocumentoFiscal = Boolean(chaveLimpa || dados.numeroNfe || dados.numeroNfce);
+  const numeroDocumento = dados.numeroNfe || dados.numeroNfce || dados.numeroVenda;
+  const serieDocumento = dados.serie || '1';
+  const isDevolucao = dados.finalidade === 4;
+
+  const handlePrint = () => {
+    const previousTitle = document.title;
+    document.title = `Etiqueta-DANFE-${numeroDocumento}`;
+
+    const restoreTitle = () => {
+      document.title = previousTitle;
+    };
+    window.addEventListener('afterprint', restoreTitle, { once: true });
+
+    try {
+      window.print();
+    } finally {
+      restoreTitle();
+    }
+  };
+
+  const tituloEtiqueta = temDocumentoFiscal
+    ? 'DANFE SIMPLIFICADO - ETIQUETA'
+    : 'ETIQUETA DE TRANSPORTE';
+
+  const content = (
+    <div className="etiqueta-print-portal fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
+      <div className="relative w-full max-w-lg bg-background rounded-2xl shadow-2xl overflow-hidden my-auto border print:border-none print:shadow-none print:rounded-none print:w-full print:max-w-none">
+        {/* Header de Ações (Oculto na Impressão) */}
+        <div className="flex items-center justify-between px-5 py-3.5 bg-slate-900 text-white print:hidden">
           <div className="flex items-center gap-2">
             <Truck className="text-amber-400" size={20} />
             <div>
-              <span className="font-semibold text-sm block leading-none">Nota Resumida · Etiqueta de Transporte</span>
-              <span className="text-[10px] text-slate-300 font-mono">Pedido {dados.numeroVenda}</span>
+              <span className="font-semibold text-sm block leading-none">
+                Etiqueta de Caixa · Padrão Mercado Livre (100×150mm)
+              </span>
+              <span className="text-[10px] text-slate-300 font-mono">
+                {temDocumentoFiscal
+                  ? `${isNfce ? 'NFC-e' : 'NF-e'} Nº ${numeroDocumento}`
+                  : `Pedido ${dados.numeroVenda}`}
+              </span>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handlePrint}
               className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors flex items-center gap-1.5 shadow-sm"
             >
               <Printer size={14} /> Imprimir Etiqueta
@@ -145,7 +175,7 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
         </div>
 
         {/* Campos Rápidos de Ajuste antes de Imprimir */}
-        <div className="no-print p-4 border-b bg-muted/30 grid grid-cols-2 gap-2.5 text-xs">
+        <div className="p-4 border-b bg-muted/30 grid grid-cols-2 gap-2.5 text-xs print:hidden">
           <div>
             <label className="block font-semibold text-muted-foreground mb-1">Transportadora / Envio</label>
             <input
@@ -207,7 +237,7 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
                 value={destCep}
                 onChange={setDestCep}
                 inputClassName="px-2.5 py-1.5 text-xs"
-                onEnderecoEncontrado={end => {
+                onEnderecoEncontrado={(end) => {
                   setDestCep(end.cep);
                   const endMontado = [end.logradouro, end.bairro].filter(Boolean).join(', ');
                   if (endMontado) setDestEnd(endMontado);
@@ -234,108 +264,244 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
               className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs"
             />
           </div>
+          <div className="col-span-2 flex flex-wrap items-center gap-4 pt-1">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-medium">
+              <input
+                type="checkbox"
+                checked={exibirValor}
+                onChange={(e) => setExibirValor(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Mostrar Valor Total na etiqueta
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-medium">
+              <input
+                type="checkbox"
+                checked={exibirItens}
+                onChange={(e) => setExibirItens(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Listar peças resumidas
+            </label>
+          </div>
         </div>
 
-        {/* Etiqueta de Transporte (Área Impressa) */}
+        {/* Etiqueta de Transporte (Área Impressa - 100×150mm Padrão Mercado Livre / DANFE Simplificado) */}
         <div className="p-4 bg-slate-100/70 print:p-0 print:bg-white">
           <div
-            className="etiqueta-area mx-auto bg-white text-black border-2 border-black rounded-lg p-3.5 space-y-2.5 print:rounded-none"
-            style={{ maxWidth: '370px', fontFamily: 'Arial, Helvetica, sans-serif', fontSize: '11px' }}
+            className="etiqueta-print-sheet mx-auto bg-white text-black border-2 border-black p-2.5 space-y-2"
+            style={{
+              width: '100%',
+              maxWidth: '375px',
+              fontFamily: 'Arial, Helvetica, sans-serif',
+              fontSize: '10px',
+            }}
           >
-            {/* Topo: Logo + Remetente */}
-            <div className="flex items-center gap-2.5 pb-2 border-b-2 border-black">
+            {/* Tarja Superior DANFE Simplificado */}
+            <div className="border-b-2 border-black pb-1.5">
+              <div className="flex items-center justify-between gap-1.5 bg-black text-white px-2 py-1">
+                <span className="font-black text-[10px] tracking-wide uppercase">
+                  {tituloEtiqueta}
+                </span>
+                <span className="font-mono font-bold text-[9px] shrink-0">
+                  {isDevolucao ? 'DEVOLUÇÃO · 1-SAÍDA' : '1 - SAÍDA'}
+                </span>
+              </div>
+
+              <div
+                style={{ display: 'grid', gridTemplateColumns: '52% 48%' }}
+                className="border-x border-b border-black text-[9px]"
+              >
+                <div className="min-w-0 px-1.5 py-1 border-r border-black">
+                  <span className="block text-[7px] uppercase text-gray-700 font-bold">
+                    {temDocumentoFiscal ? (isNfce ? 'NFC-e / Série' : 'NF-e / Série') : 'Pedido'}
+                  </span>
+                  <span className="font-black text-[11px]">
+                    {temDocumentoFiscal
+                      ? `Nº ${String(numeroDocumento).padStart(6, '0')} · S${serieDocumento}`
+                      : dados.numeroVenda}
+                  </span>
+                </div>
+                <div className="min-w-0 px-1.5 py-1 text-right">
+                  <span className="block text-[7px] uppercase text-gray-700 font-bold">Emissão</span>
+                  <span className="font-bold text-[10px]">
+                    {dados.dataEmissao.toLocaleDateString('pt-BR')}
+                  </span>
+                </div>
+              </div>
+
+              {dados.protocolo && dados.protocolo !== '—' && (
+                <div className="border-x border-b border-black px-1.5 py-0.5 text-[8px] font-mono flex justify-between">
+                  <span className="font-bold uppercase text-gray-700">Protocolo:</span>
+                  <span className="font-bold">{dados.protocolo}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Código de Barras & Chave de Acesso (Topo - Padrão Leitura Caixa ML) */}
+            <div className="border border-black p-1.5 text-center bg-white">
+              <BarcodeEtiqueta value={chaveLimpa || dados.numeroVenda} />
+              {chaveLimpa ? (
+                <>
+                  <p className="text-[7px] font-bold uppercase text-gray-700 mt-0.5">
+                    Chave de Acesso {isNfce ? 'NFC-e' : 'NF-e'}
+                  </p>
+                  <p className="text-[8.5px] font-mono font-bold tracking-tight leading-tight break-all">
+                    {formatarChave(chaveLimpa)}
+                  </p>
+                </>
+              ) : (
+                <p className="text-[8.5px] font-mono font-bold mt-0.5">{dados.numeroVenda}</p>
+              )}
+            </div>
+
+            {/* DESTINATÁRIO (Destaque Principal para Leitura do Entregador) */}
+            <div className="border-2 border-black">
+              <div className="bg-black text-white px-2 py-0.5 flex items-center justify-between text-[9px] font-black uppercase">
+                <span className="flex items-center gap-1">
+                  <MapPin size={10} /> Destinatário
+                </span>
+                <span className="font-mono text-[10px]">
+                  {destCep ? `CEP ${destCep}` : 'SEM CEP'}
+                </span>
+              </div>
+              <div className="p-2 space-y-0.5 leading-tight">
+                <p className="font-black text-[13px] uppercase break-words">{destNome}</p>
+                {(dados.destinatario.cpfCnpj || dados.destinatario.ie) && (
+                  <p className="text-[8.5px] font-mono">
+                    {dados.destinatario.cpfCnpj ? `CPF/CNPJ: ${dados.destinatario.cpfCnpj}` : ''}
+                    {dados.destinatario.ie ? ` · IE: ${dados.destinatario.ie}` : ''}
+                  </p>
+                )}
+                {destEnd && <p className="text-[10.5px] font-bold pt-0.5">{destEnd}</p>}
+                <p className="text-[11px] font-black uppercase">{destCidadeUf}</p>
+                {destTel && <p className="text-[9px] font-medium">Fone: {destTel}</p>}
+              </div>
+            </div>
+
+            {/* REMETENTE / EMITENTE */}
+            <div
+              style={{ display: 'grid', gridTemplateColumns: '44px 1fr' }}
+              className="border border-black p-1.5 gap-2 items-center"
+            >
               <img
                 src={logoGAutopecas}
-                alt="G Autopeças & Acessórios"
-                className="w-12 h-12 object-contain rounded bg-black shrink-0"
+                alt={dados.remetente.nomeFantasia || 'Logo Remetente'}
+                className="w-11 h-11 object-contain border border-gray-300 bg-white"
               />
-              <div className="min-w-0 flex-1 leading-tight">
-                <p className="font-black text-xs uppercase truncate">{dados.remetente.nomeFantasia || 'G Autopeças & Acessórios'}</p>
-                {dados.remetente.cnpj && <p className="text-[9px] font-mono">CNPJ: {dados.remetente.cnpj}</p>}
-                <p className="text-[9px] text-gray-700 truncate">
-                  {[dados.remetente.cidade, dados.remetente.uf].filter(Boolean).join(' - ') || 'Campo Grande - MS'}
+              <div className="min-w-0 leading-tight text-[8.5px]">
+                <span className="block text-[7px] font-bold uppercase text-gray-700">
+                  Remetente / Emitente
+                </span>
+                <p className="font-black text-[9.5px] uppercase truncate">
+                  {dados.remetente.razaoSocial || dados.remetente.nomeFantasia || 'G Autopeças & Acessórios'}
+                </p>
+                <p className="font-mono text-[8px]">
+                  {dados.remetente.cnpj ? `CNPJ: ${dados.remetente.cnpj}` : ''}
+                  {dados.remetente.ie ? ` · IE: ${dados.remetente.ie}` : ''}
+                </p>
+                {dados.remetente.endereco && (
+                  <p className="truncate">{dados.remetente.endereco}</p>
+                )}
+                <p className="truncate">
+                  {[dados.remetente.cidade, dados.remetente.uf].filter(Boolean).join('/') || 'Campo Grande/MS'}
+                  {dados.remetente.cep ? ` · CEP ${dados.remetente.cep}` : ''}
                   {dados.remetente.telefone ? ` · ${dados.remetente.telefone}` : ''}
                 </p>
               </div>
-              <div className="text-right shrink-0">
-                <span className="inline-block bg-black text-white text-[9px] font-bold px-2 py-0.5 rounded uppercase">
-                  Transporte
+            </div>
+
+            {/* TRANSPORTE / VOLUMES / VALOR */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: exibirValor ? '48% 26% 26%' : '65% 35%',
+              }}
+              className="border border-black text-[8.5px]"
+            >
+              <div className="min-w-0 px-1.5 py-1 border-r border-black">
+                <span className="block text-[6.8px] uppercase text-gray-700 font-bold">
+                  Transportadora / Envio
                 </span>
-                <p className="text-[10px] font-mono font-bold mt-0.5">{dados.numeroVenda}</p>
+                <span className="font-bold uppercase leading-tight block break-words">
+                  {transportadora}
+                </span>
               </div>
-            </div>
-
-            {/* Destinatário */}
-            <div className="border border-black rounded p-2 bg-gray-50/70 space-y-0.5">
-              <p className="text-[9px] font-bold uppercase tracking-wider text-gray-600 flex items-center gap-1">
-                <MapPin size={10} /> Destinatário
-              </p>
-              <p className="font-black text-sm uppercase leading-tight">{destNome}</p>
-              {dados.destinatario.cpfCnpj && (
-                <p className="text-[10px] font-mono">CPF/CNPJ: {dados.destinatario.cpfCnpj}</p>
+              <div
+                className={
+                  exibirValor ? 'min-w-0 px-1.5 py-1 border-r border-black' : 'min-w-0 px-1.5 py-1'
+                }
+              >
+                <span className="block text-[6.8px] uppercase text-gray-700 font-bold">
+                  Vol. / Peso
+                </span>
+                <span className="font-bold block">
+                  {volumes}
+                  {peso ? ` · ${peso}` : ''}
+                </span>
+              </div>
+              {exibirValor && (
+                <div className="min-w-0 px-1.5 py-1 text-right">
+                  <span className="block text-[6.8px] uppercase text-gray-700 font-bold">
+                    Valor Nota
+                  </span>
+                  <span className="font-black font-mono text-[9.5px]">{fmt(dados.valorTotal)}</span>
+                </div>
               )}
-              {destEnd && <p className="text-[11px] font-semibold">{destEnd}</p>}
-              <p className="text-[11px] font-bold">
-                {destCidadeUf}{destCep ? ` · CEP: ${destCep}` : ''}
-              </p>
-              {destTel && <p className="text-[10px]">Fone: {destTel}</p>}
             </div>
 
-            {/* Dados Logísticos */}
-            <div className="grid grid-cols-3 gap-1.5 text-[10px] border border-black rounded p-1.5">
-              <div className="col-span-2">
-                <span className="text-[8px] uppercase text-gray-600 block font-bold">Transportadora / Envio</span>
-                <span className="font-bold uppercase">{transportadora}</span>
-              </div>
-              <div>
-                <span className="text-[8px] uppercase text-gray-600 block font-bold">Volumes / Peso</span>
-                <span className="font-bold">{volumes}{peso ? ` · ${peso}` : ''}</span>
-              </div>
-            </div>
-
-            {/* Resumo da Nota / Conteúdo */}
-            <div className="border border-black rounded p-2 space-y-1">
-              <div className="flex items-center justify-between text-[9px] font-bold uppercase border-b border-gray-300 pb-0.5">
-                <span className="flex items-center gap-1"><Package size={10} /> Conteúdo Resumido</span>
-                <span>{dados.numeroNfce ? `NFC-e Nº ${dados.numeroNfce}` : `Pedido ${dados.numeroVenda}`}</span>
-              </div>
-              <div className="space-y-0.5 text-[10px] max-h-24 overflow-hidden">
-                {dados.itens.slice(0, 6).map((it, idx) => (
-                  <div key={idx} className="flex justify-between gap-2">
-                    <span className="truncate font-medium">
-                      {it.quantidade}x {it.descricao}
+            {/* RESUMO DOS ITENS (Opcional na caixa) */}
+            {exibirItens && dados.itens.length > 0 && (
+              <div className="border border-black p-1.5 space-y-0.5">
+                <div className="flex items-center justify-between text-[7.5px] font-bold uppercase border-b border-gray-400 pb-0.5">
+                  <span className="flex items-center gap-1">
+                    <Package size={9} /> Conteúdo Resumido ({dados.itens.length})
+                  </span>
+                  {dados.naturezaOperacao && (
+                    <span className="truncate max-w-[160px] text-[7px] font-normal">
+                      {dados.naturezaOperacao}
                     </span>
-                    {it.codigo && <span className="font-mono text-[9px] text-gray-600 shrink-0">{it.codigo}</span>}
-                  </div>
-                ))}
-                {dados.itens.length > 6 && (
-                  <p className="text-[9px] text-gray-600 italic">+ {dados.itens.length - 6} outro(s) item(ns)...</p>
-                )}
+                  )}
+                </div>
+                <div className="space-y-0.5 text-[8.5px]">
+                  {dados.itens.slice(0, 7).map((it, idx) => (
+                    <div key={idx} className="flex justify-between gap-2">
+                      <span className="truncate font-medium">
+                        {it.quantidade}x {it.descricao}
+                      </span>
+                      {it.codigo && (
+                        <span className="font-mono text-[7.5px] text-gray-700 shrink-0">
+                          {it.codigo}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                  {dados.itens.length > 7 && (
+                    <p className="text-[7.5px] text-gray-700 italic">
+                      + {dados.itens.length - 7} outro(s) item(ns) na nota
+                    </p>
+                  )}
+                </div>
               </div>
-              <div className="flex justify-between items-center pt-1 border-t border-dashed border-gray-400 text-[10px] font-bold">
-                <span>VALOR TOTAL DECLARADO:</span>
-                <span>{fmt(dados.valorTotal)}</span>
-              </div>
-            </div>
+            )}
 
-            {/* Observação + Código de Barras */}
+            {/* OBSERVAÇÃO + RODAPÉ FISCAL */}
             {observacao && (
-              <div className="text-center bg-black text-white text-[10px] font-black py-1 px-2 rounded uppercase tracking-wider">
+              <div className="text-center bg-black text-white text-[9px] font-black py-1 px-2 uppercase tracking-wider">
                 {observacao}
               </div>
             )}
 
-            <div className="pt-1 text-center">
-              <BarcodeEtiqueta value={dados.chaveNfe || dados.numeroVenda} />
-              {dados.chaveNfe && (
-                <p className="text-[8px] font-mono text-gray-700 mt-0.5 break-all">
-                  Chave NFC-e: {formatarChave(dados.chaveNfe)}
-                </p>
-              )}
-            </div>
+            {temDocumentoFiscal && (
+              <p className="text-[7px] text-center text-gray-700 leading-tight">
+                DANFE Simplificado · Consulte em www.nfe.fazenda.gov.br/portal
+              </p>
+            )}
           </div>
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

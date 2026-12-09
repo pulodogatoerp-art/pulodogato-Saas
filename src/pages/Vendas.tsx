@@ -352,11 +352,16 @@ export default function Vendas() {
     ]);
 
     const cli = (clienteRes as any)?.data;
+    const isMod55 = (nfeRecord?.tipo || venda.tipo_documento_fiscal) === 'nfe';
+    const numDoc = String(nfeRecord?.numero || venda.nfe_numero || '') || undefined;
     setEtiquetaAtiva({
       numeroVenda: venda.numero,
       dataEmissao: new Date(venda.created_at),
       chaveNfe: nfeRecord?.chaveAcesso || venda.nfe_chave || undefined,
-      numeroNfce: String(nfeRecord?.numero || venda.nfe_numero || '') || undefined,
+      modelo: isMod55 ? '55' : '65',
+      numeroNfe: isMod55 ? numDoc : undefined,
+      numeroNfce: !isMod55 ? numDoc : undefined,
+      protocolo: nfeRecord?.protocoloAutorizacao || venda.nfe_protocolo || undefined,
       valorTotal: Number(venda.total),
       freteTransportadora: venda.frete_transportadora || undefined,
       freteValor: Number(venda.frete_valor || 0),
@@ -364,6 +369,7 @@ export default function Vendas() {
         nomeFantasia: config?.['empresa_nome_fantasia'] || 'G Autopeças & Acessórios',
         razaoSocial: config?.['empresa_nome'] || '',
         cnpj: config?.['empresa_cnpj'] || '',
+        ie: config?.['empresa_ie'] || '',
         endereco: config?.['empresa_endereco'] || '',
         cidade: config?.['empresa_cidade'] || 'Campo Grande',
         uf: config?.['empresa_uf'] || 'MS',

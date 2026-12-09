@@ -1,7 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, Download, X, CheckCircle, ShieldCheck } from 'lucide-react';
+import { Printer, Download, X, CheckCircle, ShieldCheck, Truck } from 'lucide-react';
 import { NFeVendaData, NFeResultado, formatarChave, baixarXmlNFe } from '@/services/nfeService';
+import EtiquetaTransporteModal from '@/components/EtiquetaTransporteModal';
 import logoGAutopecas from '@/assets/logo-g-autopecas.jpg';
 
 interface DanfeModalProps {
@@ -68,15 +69,21 @@ function TributosLinha({ label, valor }: { label: string; valor?: string }) {
 }
 
 export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProps) {
+  const [modoEtiqueta, setModoEtiqueta] = useState(false);
+
   const fmtNum = (v: number, decimals = 2) =>
     v.toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 
   useEffect(() => {
+    if (modoEtiqueta) {
+      document.body.classList.remove('printing-danfe');
+      return;
+    }
     document.body.classList.add('printing-danfe');
     return () => {
       document.body.classList.remove('printing-danfe');
     };
-  }, []);
+  }, [modoEtiqueta]);
 
   const handlePrint = () => {
     const previousTitle = document.title;
@@ -152,6 +159,55 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
   const valClass = 'text-[8.5px] text-black leading-tight break-words';
   const sectionHeaderClass = 'text-[7.5px] font-bold uppercase tracking-tight text-black mt-2 mb-0.5';
 
+  if (modoEtiqueta) {
+    return (
+      <EtiquetaTransporteModal
+        dados={{
+          numeroVenda: dados.vendaNumero,
+          dataEmissao: dados.dataEmissao,
+          chaveNfe: resultado.chaveAcesso,
+          modelo: '55',
+          numeroNfe: String(dados.numero),
+          serie: dados.serie,
+          protocolo: resultado.protocoloAutorizacao,
+          finalidade: dados.finalidade,
+          naturezaOperacao: dados.naturezaOperacao,
+          valorTotal: dados.totalVenda,
+          freteTransportadora: dados.freteTransportadora,
+          freteValor: dados.freteValor,
+          remetente: {
+            nomeFantasia: dados.emitente.nomeFantasia || dados.emitente.razaoSocial || 'Emitente',
+            razaoSocial: dados.emitente.razaoSocial,
+            cnpj: dados.emitente.cnpj,
+            ie: dados.emitente.ie,
+            endereco: dados.emitente.endereco,
+            cidade: dados.emitente.cidade,
+            uf: dados.emitente.uf,
+            cep: dados.emitente.cep,
+            telefone: dados.emitente.telefone,
+          },
+          destinatario: {
+            nome: dados.destinatario.nome,
+            cpfCnpj: dados.destinatario.cpfCnpj,
+            ie: dados.destinatario.ie,
+            endereco: dados.destinatario.endereco,
+            bairro: dados.destinatario.bairro,
+            cidade: dados.destinatario.cidade,
+            uf: dados.destinatario.uf,
+            cep: dados.destinatario.cep,
+            telefone: dados.destinatario.telefone,
+          },
+          itens: dados.itens.map((it) => ({
+            codigo: it.codigo,
+            descricao: it.descricao,
+            quantidade: it.quantidade,
+          })),
+        }}
+        onClose={() => setModoEtiqueta(false)}
+      />
+    );
+  }
+
   const content = (
     <div className="danfe-print-portal fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
       <div className="danfe-print-sheet relative w-full max-w-4xl bg-white text-black rounded-xl shadow-2xl overflow-hidden my-auto print:shadow-none print:w-full print:max-w-none print:rounded-none">
@@ -181,6 +237,16 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
                 Baixar XML
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setModoEtiqueta(true)}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors flex items-center gap-1.5 shadow-sm"
+              title="Gerar Etiqueta Reduzida para Caixa (Padrão Mercado Livre 100×150mm)"
+            >
+              <Truck size={14} />
+              Etiqueta Caixa (ML)
+            </button>
 
             <button
               onClick={handlePrint}
