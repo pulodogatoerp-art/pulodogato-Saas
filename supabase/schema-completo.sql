@@ -373,15 +373,14 @@ ON storage.objects FOR ALL TO authenticated
 USING (bucket_id = 'certificados-a1' AND public.has_role(auth.uid(), 'admin'))
 WITH CHECK (bucket_id = 'certificados-a1' AND public.has_role(auth.uid(), 'admin'));
 
--- 16. PERMISSÕES GLOBAIS (GRANTS) PARA PUBLIC / AUTHENTICATED
-GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+-- 16. PERMISSÕES GLOBAIS (GRANTS) — apenas authenticated e service_role (sem exposição pública anon)
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO anon;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO anon;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO anon;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon;
 

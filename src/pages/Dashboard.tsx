@@ -86,7 +86,7 @@ export default function Dashboard() {
   const valorTotalNfes = nfes?.reduce((s, n) => s + Number(n.valor_total), 0) ?? 0;
 
   const produtosBaixos = produtos?.filter(p => p.estoque_total <= p.estoque_minimo) ?? [];
-  const ultimosClientes = clientes?.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).slice(0, 5) ?? [];
+  const ultimosClientes = [...(clientes ?? [])].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).slice(0, 5);
 
   const isLoading = loadProd || loadCli || loadNfe;
 

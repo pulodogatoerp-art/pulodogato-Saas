@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Printer, Download, X, CheckCircle, ShieldCheck, Copy, Receipt } from 'lucide-react';
 import { NFeVendaData, NFeResultado, formatarChave, baixarXmlNFe } from '@/services/nfeService';
 import { useToast } from '@/hooks/use-toast';
@@ -49,8 +50,27 @@ export default function DanfeNfceModal({ dados, resultado, onClose }: DanfeNfceM
   const fmtNum = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtQtd = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 3 });
 
+  useEffect(() => {
+    document.body.classList.add('printing-nfce');
+    return () => {
+      document.body.classList.remove('printing-nfce');
+    };
+  }, []);
+
   const handlePrint = () => {
-    window.print();
+    const previousTitle = document.title;
+    document.title = `Cupom-NFCe-${dados.numero}`;
+
+    const restoreTitle = () => {
+      document.title = previousTitle;
+    };
+    window.addEventListener('afterprint', restoreTitle, { once: true });
+
+    try {
+      window.print();
+    } finally {
+      restoreTitle();
+    }
   };
 
   const handleDownloadXml = () => {
@@ -84,8 +104,8 @@ export default function DanfeNfceModal({ dados, resultado, onClose }: DanfeNfceM
   const docDest = (dados.destinatario.cpfCnpj || '').replace(/\D/g, '');
   const temCliente = docDest.length > 0 || (dados.destinatario.nome && dados.destinatario.nome !== 'Consumidor Final (Balcão)' && dados.destinatario.nome !== 'CONSUMIDOR');
 
-  return (
-    <div className="nfce-print-root fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
+  const content = (
+    <div className="nfce-print-portal fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
       <div className="relative w-full max-w-md bg-white text-black rounded-2xl shadow-2xl overflow-hidden my-auto print:shadow-none print:w-full print:max-w-none print:rounded-none">
         
         {/* Header de Ações (Oculto na Impressão) */}
@@ -136,45 +156,11 @@ export default function DanfeNfceModal({ dados, resultado, onClose }: DanfeNfceM
           </div>
         </div>
 
-        {/* Estilo para impressão em bobina térmica de 80mm */}
-        <style dangerouslySetInnerHTML={{ __html: `
-          @media print {
-            @page {
-              size: 80mm auto;
-              margin: 0;
-            }
-            body * {
-              visibility: hidden !important;
-            }
-            .nfce-print-root,
-            .nfce-print-root .nfce-container,
-            .nfce-print-root .nfce-container * {
-              visibility: visible !important;
-            }
-            .nfce-print-root {
-              position: absolute !important;
-              inset: 0 !important;
-              background: #fff !important;
-              padding: 0 !important;
-              margin: 0 !important;
-              display: block !important;
-            }
-            .nfce-container {
-              width: 76mm !important;
-              max-width: 76mm !important;
-              margin: 0 auto !important;
-              padding: 3mm 2mm !important;
-              box-shadow: none !important;
-              border: none !important;
-            }
-          }
-        ` }} />
-
         {/* Corpo do Cupom Fiscal (Bobina Térmica 80mm) */}
         <div className="p-4 sm:p-6 bg-slate-100/70 max-h-[85vh] overflow-y-auto print:p-0 print:bg-white print:max-h-none">
           <div
             ref={printRef}
-            className="nfce-container mx-auto bg-white text-black p-4 rounded-xl border border-gray-200 shadow-sm print:border-none print:shadow-none print:rounded-none"
+            className="nfce-print-sheet mx-auto bg-white text-black p-4 rounded-xl border border-gray-200 shadow-sm print:border-none print:shadow-none print:rounded-none"
             style={{ fontFamily: "'Courier New', Courier, monospace", fontSize: '11px', lineHeight: '1.35', maxWidth: '340px' }}
           >
             {/* Cabeçalho da Empresa */}
@@ -350,4 +336,6 @@ export default function DanfeNfceModal({ dados, resultado, onClose }: DanfeNfceM
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

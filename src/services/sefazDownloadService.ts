@@ -1,7 +1,8 @@
 import { supabase } from '@/integrations/supabase/client';
 import { calcularDvChave } from './nfeService';
+import { todayIsoDate } from './financeiroService';
 
-const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8765';
+const DEFAULT_BRIDGE_URL = (import.meta.env?.VITE_SEFAZ_BRIDGE_URL || 'http://127.0.0.1:8765').replace(/\/+$/, '');
 const BRIDGE_URL_STORAGE_KEY = 'pulodogato_especialista_bridge_url';
 const SUPABASE_URL_FALLBACK = 'https://kxloxvlguxvvqckiahur.supabase.co';
 const SUPABASE_KEY_FALLBACK = 'sb_publishable_Ml4kZ3wdccfCZ_TAiu1tzg__-mgizb7';
@@ -89,10 +90,15 @@ export function getPonteLocalUrl(): string {
 }
 
 export async function verificarPonteSefazLocal(): Promise<boolean> {
+  const url = getPonteLocalUrl();
+  // Em produção HTTPS, o navegador bloqueia http:// local (Mixed Content); falha rápido para usar Edge Function
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:' && /^http:\/\//i.test(url)) {
+    return false;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1800);
   try {
-    const res = await fetch(`${getPonteLocalUrl()}/health`, {
+    const res = await fetch(`${url}/health`, {
       method: 'GET',
       signal: controller.signal,
     });
@@ -611,7 +617,7 @@ export async function consultarNotasEmitidasContraCnpj(params: {
           emitenteNome: n.emitenteNome || 'Fornecedor',
           emitenteCnpj: n.emitenteCnpj || '',
           destinatarioCnpj: n.destinatarioCnpj || cnpjLimpo,
-          dataEmissao: n.dataEmissao || new Date().toISOString().split('T')[0],
+          dataEmissao: n.dataEmissao || todayIsoDate(),
           valorTotal: Number(n.valorTotal || 0),
           status: n.status === 'cancelada' ? 'cancelada' : 'autorizada',
           temXmlLocal: Boolean(n.temXmlCompleto && n.xmlText),

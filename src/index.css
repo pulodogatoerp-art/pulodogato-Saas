@@ -270,3 +270,50 @@
     box-shadow: none !important;
   }
 }
+
+@page nfce-80mm {
+  size: 80mm auto;
+  margin: 0;
+}
+
+@media print {
+  html:has(body.printing-nfce),
+  body.printing-nfce,
+  body:has(.nfce-print-portal) {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-nfce > *:not(.nfce-print-portal),
+  body:has(.nfce-print-portal) > *:not(.nfce-print-portal) {
+    display: none !important;
+  }
+
+  .nfce-print-portal {
+    page: nfce-80mm;
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .nfce-print-sheet {
+    width: 76mm !important;
+    max-width: 76mm !important;
+    margin: 0 auto !important;
+    padding: 3mm 2mm !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+}

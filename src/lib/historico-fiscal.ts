@@ -1,4 +1,5 @@
 import { parseNFeXML, sanitizarXmlNFe } from '@/lib/nfe-xml-parser';
+import { todayIsoDate } from '@/services/financeiroService';
 import {
   gerarQrCodeNfce,
   type ModeloFiscal,
@@ -202,11 +203,13 @@ function extrairSerieChave(chave: string): string {
 }
 
 function normalizarDataIso(val?: string | null): string {
-  if (!val) return new Date().toISOString().split('T')[0];
+  if (!val) return todayIsoDate();
   const s = String(val).trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? new Date().toISOString().split('T')[0] : d.toISOString().split('T')[0];
+  if (Number.isNaN(d.getTime())) return todayIsoDate();
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
 }
 
 export function unificarHistoricoFiscal(params: {

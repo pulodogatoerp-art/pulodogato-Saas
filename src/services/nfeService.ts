@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { todayIsoDate } from '@/services/financeiroService';
 
 export type TipoDocumentoFiscal = 'nfe' | 'nfce';
 export type ModeloFiscal = '55' | '65'; // 55: NF-e, 65: NFC-e
@@ -751,7 +752,7 @@ async function registrarDocumentoEmNfeImportadas(
   xml: string | null,
 ) {
   try {
-    const hoje = new Date().toISOString().split('T')[0];
+    const hoje = todayIsoDate();
     const tipoRegistro = dados.tipoRegistro || (isNfce ? 'nfce' : isDevolucao ? 'devolucao' : 'saida');
     await (supabase as any).from('nfe_importadas').upsert(
       {

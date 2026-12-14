@@ -443,6 +443,24 @@ function CupomFiscal({ orcamento, itens, empresa }: {
   );
 }
 
+async function gerarProximoNumeroSequencial(
+  tabela: 'orcamentos' | 'vendas',
+  prefixo: 'ORC' | 'VDA',
+): Promise<string> {
+  const ano = new Date().getFullYear();
+  const basePrefix = `${prefixo}-${ano}-`;
+  const { data } = await (supabase as any)
+    .from(tabela)
+    .select('numero')
+    .like('numero', `${basePrefix}%`)
+    .order('numero', { ascending: false })
+    .limit(1);
+
+  const ultimoNumero = String(data?.[0]?.numero || '');
+  const seqAtual = parseInt(ultimoNumero.slice(basePrefix.length), 10) || 0;
+  return `${basePrefix}${String(seqAtual + 1).padStart(4, '0')}`;
+}
+
 /* ------------------------------------------------------------------ */
 /* Main Page                                                           */
 /* ------------------------------------------------------------------ */
@@ -772,9 +790,7 @@ export default function Orcamentos() {
         return editingOrcId;
       } else {
         // CREATE new orcamento
-        const { count } = await supabase.from('orcamentos').select('*', { count: 'exact', head: true });
-        const seq = (count ?? 0) + 1;
-        const numero = `ORC-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+        const numero = await gerarProximoNumeroSequencial('orcamentos', 'ORC');
 
         const { data: orc, error: orcErr } = await supabase.from('orcamentos').insert({
           ...orcamentoPayload,
@@ -959,10 +975,8 @@ export default function Orcamentos() {
     mutationFn: async () => {
       if (!selectedOrc || !itensDetail) throw new Error('Dados incompletos');
 
-      // 1. Get next venda number
-      const { count } = await supabase.from('vendas').select('*', { count: 'exact', head: true });
-      const seq = (count ?? 0) + 1;
-      const numero = `VDA-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+      // 1. Get next venda number (sem colisão mesmo se registros antigos foram excluídos)
+      const numero = await gerarProximoNumeroSequencial('vendas', 'VDA');
 
       // Cliente definitivo para a venda (se alterado na hora de fechar)
       const cliFinalId = clienteFechamento?.id || selectedOrc.cliente_id;
@@ -1028,12 +1042,16 @@ export default function Orcamentos() {
       if (itemErr) throw itemErr;
 
       // 4. Update estoque atomically for each product
+      const falhasEstoque: string[] = [];
       for (const item of itensDetail) {
         if (!item.produto_id) continue;
-        await (supabase as any).rpc('decrement_stock', {
+        const { error: stockErr } = await (supabase as any).rpc('decrement_stock', {
           pid: item.produto_id,
           qty: item.quantidade,
         });
+        if (stockErr) {
+          falhasEstoque.push(item.produto_nome || item.produto_codigo || item.produto_id);
+        }
       }
 
       // 5. Update orcamento status
@@ -1049,13 +1067,23 @@ export default function Orcamentos() {
         cliFinalNome,
         cliFinalCpf,
         cliFinalTel,
+        falhasEstoque,
       };
     },
-    onSuccess: async (dadosVenda: { vendaId: string; numero: string; cliFinalNome: string; cliFinalCpf: string; cliFinalTel: string }) => {
+    onSuccess: async (dadosVenda: { vendaId: string; numero: string; cliFinalNome: string; cliFinalCpf: string; cliFinalTel: string; falhasEstoque: string[] }) => {
       queryClient.invalidateQueries({ queryKey: ['orcamentos'] });
       queryClient.invalidateQueries({ queryKey: ['vendas'] });
       queryClient.invalidateQueries({ queryKey: ['produtos-search'] });
+      queryClient.invalidateQueries({ queryKey: ['produtos'] });
       setShowFinalizarModal(false);
+
+      if (dadosVenda.falhasEstoque.length > 0) {
+        toast({
+          title: `Venda ${dadosVenda.numero} salva, mas falhou a baixa de estoque`,
+          description: `Verifique manualmente: ${dadosVenda.falhasEstoque.join(', ')}`,
+          variant: 'destructive',
+        });
+      }
 
       if (emissaoFiscal !== 'nenhum' && selectedOrc && itensDetail) {
         try {
