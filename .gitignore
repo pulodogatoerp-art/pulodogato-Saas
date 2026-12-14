@@ -12,6 +12,8 @@ dist
 dist-ssr
 *.local
 .env
+.dev.vars*
+.cloudflare/
 
 # Editor directories and files
 .vscode/*

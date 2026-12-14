@@ -2,26 +2,41 @@
 
 Arquitetura recomendada para rodar **sem mensalidade (R$ 0/mês), com uso comercial liberado e pronta para escalar**:
 
-- **Frontend SPA:** **Cloudflare Pages** (Free — uso comercial liberado, banda ilimitada, SSL e DDoS inclusos; `public/_redirects` e `public/_headers` já configurados)
+- **Frontend SPA:** **Cloudflare Workers Static Assets** (Free — uso comercial liberado, roteamento SPA via `cloudflare.config.ts`, cache + headers de segurança via `public/_headers`)
 - **Banco, Auth, Storage & Edge Functions:** **Supabase** (Free — Postgres 500 MB, Auth, Storage 1 GB e Edge Functions)
 - *(Alternativa secundária para homologação/testes sem fins comerciais: Vercel Hobby via `vercel.json`)*
 
 ---
 
-## 1. Subir o Frontend na Cloudflare Pages (Principal — Grátis + Comercial)
+## 1. Subir o Frontend na Cloudflare (Workers Static Assets — Grátis + Comercial)
 
-1. Acesse **Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect to Git**.
-2. Selecione o repositório **`pulodogatoerp-art/pulodogato-Saas`** e a branch **`main`**.
-3. Preencha o build:
-   - **Framework preset:** `Vite` (ou `None`)
+O projeto já está configurado com [`cloudflare.config.ts`](cloudflare.config.ts) (`notFoundHandling: "single-page-application"`, `observability` e `public/_headers`).
+
+### Opção A — Deploy direto pela CLI oficial `cf` (mais rápido)
+
+1. Garanta que o `.env` local tem `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY` (e opcionalmente `VITE_SEFAZ_BRIDGE_URL`).
+2. Autentique na sua conta Cloudflare (uma única vez):
+   ```sh
+   npx cf auth login
+   ```
+3. Gere o build e publique os assets estáticos no Worker `pulodogato-erp`:
+   ```sh
+   npm run deploy:cloudflare
+   ```
+   *(Equivalente a `npm run build` seguido de `npx cf deploy ./dist`.)*
+4. Seu app ficará no ar em `https://pulodogato-erp.<seu-subdominio>.workers.dev` (ou no domínio próprio configurado em `cloudflare.config.ts` / painel Cloudflare).
+
+### Opção B — Deploy automático via Git (Cloudflare Workers & Pages)
+
+1. Acesse **Cloudflare Dashboard → Compute (Workers) → Workers & Pages → Create → Import a repository** e conecte **`pulodogatoerp-art/pulodogato-Saas`** (`main`).
+2. Preencha o build:
    - **Build command:** `npm ci && npm run build`
-   - **Build output directory:** `dist`
-4. Em **Settings → Environment Variables** (Production & Preview), adicione:
-   - `NODE_VERSION` = `20`
+   - **Deploy command:** `npx cf deploy ./dist`
+3. Em **Settings → Variables and Secrets** (Build), adicione:
+   - `NODE_VERSION` = `24` (a CLI `cf` exige Node `>= 22.18`)
    - `VITE_SUPABASE_URL` = URL do seu projeto Supabase
    - `VITE_SUPABASE_PUBLISHABLE_KEY` = Publishable/Anon Key pública do Supabase
    - *(Opcional)* `VITE_SEFAZ_BRIDGE_URL` = URL HTTPS do túnel da ponte Python SEFAZ (só preencha se publicar a ponte Python via túnel/servidor; sem ela em HTTPS, o ERP usa automaticamente a Edge Function `sefaz-dfe`).
-5. Clique em **Save and Deploy**. Seu app ficará no ar em `https://seu-projeto.pages.dev` (e você pode apontar seu domínio `.com.br` depois sem custo extra).
 
 ---
 
@@ -37,10 +52,10 @@ Arquitetura recomendada para rodar **sem mensalidade (R$ 0/mês), com uso comerc
      ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon;
      ```
 2. Em **Authentication → URL Configuration**:
-   - **Site URL:** `https://seu-projeto.pages.dev` (ou seu domínio customizado)
+   - **Site URL:** `https://pulodogato-erp.<seu-subdominio>.workers.dev` (ou seu domínio customizado)
    - **Redirect URLs:**
-     - `https://seu-projeto.pages.dev/**`
-     - `https://*.pages.dev/**` *(permite previews de deploy)*
+     - `https://pulodogato-erp.<seu-subdominio>.workers.dev/**`
+     - `https://*.workers.dev/**` *(permite previews de deploy)*
      - `http://localhost:8080/**`
 3. Publique todas as **Edge Functions** (`supabase/functions/`):
    ```bash
@@ -86,7 +101,7 @@ Caso queira usar **Vercel** para staging (lembrando que o plano Hobby não autor
 
 ## 6. Smoke Test Pós-Deploy
 
-1. Abrir `https://seu-projeto.pages.dev` e conferir carregamento limpo e redirecionamento para `/login`.
-2. Entrar como Admin, abrir `/importar-nfe`, `/historico-nfe` e pressionar `F5` (valida `_redirects` SPA do Cloudflare Pages).
+1. Abrir `https://pulodogato-erp.<seu-subdominio>.workers.dev` e conferir carregamento limpo e redirecionamento para `/login`.
+2. Entrar como Admin, abrir `/importar-nfe`, `/historico-nfe` e pressionar `F5` (valida fallback SPA do `cloudflare.config.ts`).
 3. Testar cadastro de peça + nova categoria, busca automática de CEP, orçamento com desconto por peça e finalização com **NFC-e** ou **NF-e**.
 4. Testar impressão **DANFE A4**, **Etiqueta Caixa (ML 100×150mm)** e **Cupom 80mm** verificando que apenas o documento sai na impressão.
