@@ -11,3 +11,12 @@ verify_jwt = false
 
 [functions.certificado-a1]
 verify_jwt = false
+
+[functions.create-user]
+verify_jwt = true
+
+[functions.especialista-autopecas]
+verify_jwt = true
+
+[functions.sefaz-dfe]
+verify_jwt = false

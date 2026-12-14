@@ -32,4 +32,5 @@ dist-ssr
 supabase/certificates/
 agente-autopecas/.local-certs/
 agente-autopecas/__pycache__/
+supabase/.temp/
 
