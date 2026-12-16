@@ -9,14 +9,21 @@ EXCEPTION
   WHEN duplicate_object THEN null;
 END $$;
 
--- 2. FUNÇÃO DE TIMESTAMP UPDATED_AT
+-- 2. FUNÇÃO DE TIMESTAMP UPDATED_AT + SCHEMA PRIVADO PARA ROLES
 CREATE OR REPLACE FUNCTION public.update_updated_at_column()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
 BEGIN
   NEW.updated_at = now();
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
+
+CREATE SCHEMA IF NOT EXISTS private;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+GRANT USAGE ON SCHEMA private TO authenticated;
 
 -- 3. PROFILES
 CREATE TABLE IF NOT EXISTS public.profiles (
@@ -29,10 +36,10 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Perfil visivel pelo proprio usuario" ON public.profiles;
-CREATE POLICY "Perfil visivel pelo proprio usuario" ON public.profiles FOR SELECT TO authenticated USING (auth.uid() = id);
+CREATE POLICY "Perfil visivel pelo proprio usuario" ON public.profiles FOR SELECT TO authenticated USING ((SELECT auth.uid()) = id);
 
 DROP POLICY IF EXISTS "Usuario atualiza proprio perfil" ON public.profiles;
-CREATE POLICY "Usuario atualiza proprio perfil" ON public.profiles FOR UPDATE TO authenticated USING (auth.uid() = id);
+CREATE POLICY "Usuario atualiza proprio perfil" ON public.profiles FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = id) WITH CHECK ((SELECT auth.uid()) = id);
 
 -- 4. USER_ROLES
 CREATE TABLE IF NOT EXISTS public.user_roles (
@@ -45,27 +52,35 @@ CREATE TABLE IF NOT EXISTS public.user_roles (
 
 ALTER TABLE public.user_roles ENABLE ROW LEVEL SECURITY;
 
-CREATE OR REPLACE FUNCTION public.has_role(_user_id UUID, _role public.app_role)
-RETURNS BOOLEAN LANGUAGE sql SECURITY DEFINER STABLE AS $$
+CREATE OR REPLACE FUNCTION private.has_role(_user_id UUID, _role public.app_role)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.user_roles WHERE user_id = _user_id AND role = _role
   );
 $$;
 
-CREATE OR REPLACE FUNCTION public.get_user_role(_user_id UUID)
-RETURNS TEXT LANGUAGE sql SECURITY DEFINER STABLE AS $$
-  SELECT role::TEXT FROM public.user_roles WHERE user_id = _user_id LIMIT 1;
-$$;
+REVOKE ALL ON FUNCTION private.has_role(UUID, public.app_role) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.has_role(UUID, public.app_role) TO authenticated;
 
 DROP POLICY IF EXISTS "Admins gerenciam roles" ON public.user_roles;
-CREATE POLICY "Admins gerenciam roles" ON public.user_roles FOR ALL TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (public.has_role(auth.uid(), 'admin'));
-
 DROP POLICY IF EXISTS "Usuario ve proprio role" ON public.user_roles;
-CREATE POLICY "Usuario ve proprio role" ON public.user_roles FOR SELECT TO authenticated USING (auth.uid() = user_id);
+CREATE POLICY "Usuario ou admin ve roles" ON public.user_roles FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id OR (SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins inserem roles" ON public.user_roles FOR INSERT TO authenticated WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins atualizam roles" ON public.user_roles FOR UPDATE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))) WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins removem roles" ON public.user_roles FOR DELETE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
 -- TRIGGER AUTOMÁTICO: O primeiro usuário criado torna-se Administrador automaticamente
 CREATE OR REPLACE FUNCTION public.handle_new_user()
-RETURNS TRIGGER SECURITY DEFINER LANGUAGE plpgsql AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
 DECLARE
   is_first_user BOOLEAN;
 BEGIN
@@ -86,6 +101,8 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -122,7 +139,9 @@ DROP POLICY IF EXISTS "Autenticados leem produtos" ON public.produtos;
 CREATE POLICY "Autenticados leem produtos" ON public.produtos FOR SELECT TO authenticated USING (true);
 
 DROP POLICY IF EXISTS "Admins gerenciam produtos" ON public.produtos;
-CREATE POLICY "Admins gerenciam produtos" ON public.produtos FOR ALL TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (public.has_role(auth.uid(), 'admin'));
+CREATE POLICY "Admins inserem produtos" ON public.produtos FOR INSERT TO authenticated WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins atualizam produtos" ON public.produtos FOR UPDATE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))) WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins removem produtos" ON public.produtos FOR DELETE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
 -- 6. LOTES (FIFO)
 CREATE TABLE IF NOT EXISTS public.lotes (
@@ -142,11 +161,24 @@ DROP POLICY IF EXISTS "Autenticados leem lotes" ON public.lotes;
 CREATE POLICY "Autenticados leem lotes" ON public.lotes FOR SELECT TO authenticated USING (true);
 
 DROP POLICY IF EXISTS "Admins gerenciam lotes" ON public.lotes;
-CREATE POLICY "Admins gerenciam lotes" ON public.lotes FOR ALL TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (public.has_role(auth.uid(), 'admin'));
+CREATE POLICY "Admins inserem lotes" ON public.lotes FOR INSERT TO authenticated WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins atualizam lotes" ON public.lotes FOR UPDATE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))) WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins removem lotes" ON public.lotes FOR DELETE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
 CREATE OR REPLACE FUNCTION public.decrement_stock(pid UUID, qty INTEGER)
-RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
 BEGIN
+  IF (SELECT auth.uid()) IS NULL THEN
+    RAISE EXCEPTION 'Autenticacao obrigatoria';
+  END IF;
+  IF qty IS NULL OR qty <= 0 THEN
+    RAISE EXCEPTION 'Quantidade invalida';
+  END IF;
+
   UPDATE public.produtos
   SET estoque_total = GREATEST(0, estoque_total - qty),
       updated_at = now()
@@ -154,6 +186,7 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.decrement_stock(UUID, INTEGER) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.decrement_stock(UUID, INTEGER) TO authenticated;
 
 -- 7. NFE_IMPORTADAS
@@ -183,7 +216,8 @@ DROP POLICY IF EXISTS "Autenticados inserem nfe" ON public.nfe_importadas;
 CREATE POLICY "Autenticados inserem nfe" ON public.nfe_importadas FOR INSERT TO authenticated WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Admins gerenciam nfe" ON public.nfe_importadas;
-CREATE POLICY "Admins gerenciam nfe" ON public.nfe_importadas FOR ALL TO authenticated USING (public.has_role(auth.uid(), 'admin'));
+CREATE POLICY "Admins atualizam nfe" ON public.nfe_importadas FOR UPDATE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))) WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins removem nfe" ON public.nfe_importadas FOR DELETE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
 -- 8. CLIENTES
 CREATE TABLE IF NOT EXISTS public.clientes (
@@ -218,7 +252,9 @@ DROP POLICY IF EXISTS "Autenticados leem configuracoes" ON public.configuracoes;
 CREATE POLICY "Autenticados leem configuracoes" ON public.configuracoes FOR SELECT TO authenticated USING (true);
 
 DROP POLICY IF EXISTS "Admins gerenciam configuracoes" ON public.configuracoes;
-CREATE POLICY "Admins gerenciam configuracoes" ON public.configuracoes FOR ALL TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (public.has_role(auth.uid(), 'admin'));
+CREATE POLICY "Admins inserem configuracoes" ON public.configuracoes FOR INSERT TO authenticated WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins atualizam configuracoes" ON public.configuracoes FOR UPDATE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))) WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+CREATE POLICY "Admins removem configuracoes" ON public.configuracoes FOR DELETE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
 INSERT INTO public.configuracoes (chave, valor) VALUES
   ('empresa_nome', 'PeçaFácil AutoPeças'),
@@ -355,7 +391,7 @@ CREATE TABLE IF NOT EXISTS public.api_keys (
 ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Admins gerenciam api_keys" ON public.api_keys;
-CREATE POLICY "Admins gerenciam api_keys" ON public.api_keys FOR ALL TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (public.has_role(auth.uid(), 'admin'));
+CREATE POLICY "Admins gerenciam api_keys" ON public.api_keys FOR ALL TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))) WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
 -- 15. STORAGE BUCKET: CERTIFICADOS-A1
 INSERT INTO storage.buckets (id, name, public)
@@ -370,10 +406,30 @@ USING (bucket_id = 'certificados-a1');
 DROP POLICY IF EXISTS "Admins gerenciam certificados-a1" ON storage.objects;
 CREATE POLICY "Admins gerenciam certificados-a1"
 ON storage.objects FOR ALL TO authenticated
-USING (bucket_id = 'certificados-a1' AND public.has_role(auth.uid(), 'admin'))
-WITH CHECK (bucket_id = 'certificados-a1' AND public.has_role(auth.uid(), 'admin'));
+USING (bucket_id = 'certificados-a1' AND (SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)))
+WITH CHECK (bucket_id = 'certificados-a1' AND (SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
--- 16. PERMISSÕES GLOBAIS (GRANTS) — apenas authenticated e service_role (sem exposição pública anon)
+-- 16. INDICES DE PERFORMANCE (CHAVES ESTRANGEIRAS E CONSULTAS FREQUENTES)
+CREATE INDEX IF NOT EXISTS idx_lotes_produto_id_created_at ON public.lotes (produto_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_lotes_nfe_chave ON public.lotes (nfe_chave) WHERE nfe_chave IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_itens_orcamento_orcamento_id ON public.itens_orcamento (orcamento_id);
+CREATE INDEX IF NOT EXISTS idx_itens_orcamento_produto_id ON public.itens_orcamento (produto_id);
+CREATE INDEX IF NOT EXISTS idx_itens_venda_venda_id ON public.itens_venda (venda_id);
+CREATE INDEX IF NOT EXISTS idx_itens_venda_produto_id ON public.itens_venda (produto_id);
+CREATE INDEX IF NOT EXISTS idx_orcamentos_cliente_id ON public.orcamentos (cliente_id);
+CREATE INDEX IF NOT EXISTS idx_orcamentos_created_by ON public.orcamentos (created_by);
+CREATE INDEX IF NOT EXISTS idx_orcamentos_created_at ON public.orcamentos (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vendas_cliente_id ON public.vendas (cliente_id);
+CREATE INDEX IF NOT EXISTS idx_vendas_orcamento_id ON public.vendas (orcamento_id);
+CREATE INDEX IF NOT EXISTS idx_vendas_created_by ON public.vendas (created_by);
+CREATE INDEX IF NOT EXISTS idx_vendas_created_at ON public.vendas (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_nfe_importadas_imported_by ON public.nfe_importadas (imported_by);
+CREATE INDEX IF NOT EXISTS idx_nfe_importadas_tipo_data_emissao ON public.nfe_importadas (tipo, data_emissao DESC);
+CREATE INDEX IF NOT EXISTS idx_api_keys_created_by ON public.api_keys (created_by);
+CREATE INDEX IF NOT EXISTS idx_produtos_codigo_fabrica ON public.produtos (codigo_fabrica) WHERE codigo_fabrica IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_clientes_created_at ON public.clientes (created_at DESC);
+
+-- 17. PERMISSÕES GLOBAIS (GRANTS) — apenas authenticated e service_role (sem exposição pública anon)
 GRANT USAGE ON SCHEMA public TO authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
@@ -383,4 +439,6 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO authenticate
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon;
 
