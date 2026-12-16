@@ -142,6 +142,7 @@ serve(async (req) => {
 
     } else if (action === 'card_payment') {
       // Create a preference for card payment with installments
+      const appUrl = (Deno.env.get('APP_URL') || 'https://pulodogato-erp.g-autopecaseacessorios.workers.dev').replace(/\/+$/, '');
       const preference = await fetch('https://api.mercadopago.com/checkout/preferences', {
         method: 'POST',
         headers: {
@@ -159,8 +160,8 @@ serve(async (req) => {
             default_installments: inst || 1,
           },
           back_urls: {
-            success: 'https://pecafacil-auto-manager.lovable.app',
-            failure: 'https://pecafacil-auto-manager.lovable.app',
+            success: appUrl,
+            failure: appUrl,
           },
           auto_return: 'approved',
         }),
