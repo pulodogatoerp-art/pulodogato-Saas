@@ -10,13 +10,72 @@ export default function ResetPassword() {
   const [confirm, setConfirm] = useState('');
   const [loading, setLoading] = useState(false);
   const [ready, setReady] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { toast } = useToast();
   const navigate = useNavigate();
 
   useEffect(() => {
-    supabase.auth.onAuthStateChange((event) => {
-      if (event === 'PASSWORD_RECOVERY') setReady(true);
+    let mounted = true;
+    let isReady = false;
+    const markReady = () => {
+      if (!mounted) return;
+      isReady = true;
+      setErrorMsg(null);
+      setReady(true);
+    };
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const urlError =
+      searchParams.get('error_description') ||
+      hashParams.get('error_description') ||
+      searchParams.get('error') ||
+      hashParams.get('error');
+
+    if (urlError) {
+      setErrorMsg('Link de recuperação inválido ou expirado. Solicite um novo link na tela de login.');
+      return;
+    }
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY' || ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && Boolean(session))) {
+        markReady();
+      }
     });
+
+    const verifyRecovery = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) {
+        markReady();
+        return;
+      }
+
+      const code = searchParams.get('code');
+      if (code) {
+        const { error } = await supabase.auth.exchangeCodeForSession(code);
+        if (!mounted) return;
+        if (error) {
+          setErrorMsg('Não foi possível validar o link de recuperação. Solicite um novo link.');
+          return;
+        }
+        markReady();
+        return;
+      }
+    };
+
+    void verifyRecovery();
+
+    const timer = window.setTimeout(() => {
+      if (mounted && !isReady) {
+        setErrorMsg('Link de recuperação não encontrado ou expirado. Solicite um novo link.');
+      }
+    }, 3000);
+
+    return () => {
+      mounted = false;
+      window.clearTimeout(timer);
+      subscription.unsubscribe();
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -45,8 +104,18 @@ export default function ResetPassword() {
         <div className="rounded-2xl border p-8" style={{ background: 'hsl(var(--sidebar-accent))', borderColor: 'hsl(var(--sidebar-border))' }}>
           <h1 className="text-xl font-bold text-white mb-1">Nova senha</h1>
           <p className="text-sm mb-6" style={{ color: 'hsl(var(--sidebar-foreground))' }}>
-            {ready ? 'Defina sua nova senha abaixo.' : 'Verificando link de recuperação…'}
+            {ready ? 'Defina sua nova senha abaixo.' : (errorMsg ?? 'Verificando link de recuperação…')}
           </p>
+          {!ready && errorMsg && (
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="w-full py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity hover:opacity-90"
+              style={{ background: 'hsl(var(--primary))' }}
+            >
+              Voltar para o login
+            </button>
+          )}
           {ready && (
             <form onSubmit={handleSubmit} className="space-y-4">
               {[{ label: 'Nova senha', val: password, set: setPassword }, { label: 'Confirmar senha', val: confirm, set: setConfirm }].map(({ label, val, set }) => (
