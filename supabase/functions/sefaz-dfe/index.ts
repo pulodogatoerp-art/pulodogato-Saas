@@ -294,18 +294,28 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const body = await req.json();
-    const { action, chaveAcesso, cnpjDestinatario, tokenFocus, ambiente, ultNSU } = body;
-
     const url = Deno.env.get('SUPABASE_URL');
     const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     if (!url || !service) {
       return jsonReply({ error: 'Ambiente Supabase não configurado.' }, 500);
     }
 
+    const authorization = req.headers.get('Authorization');
+    if (!authorization?.startsWith('Bearer ')) {
+      return jsonReply({ error: 'Autenticação obrigatória. Faça login novamente.' }, 401);
+    }
+
     const admin = createClient(url, service, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
+
+    const { data: authData, error: authErr } = await admin.auth.getUser(authorization.slice(7));
+    if (authErr || !authData?.user) {
+      return jsonReply({ error: 'Sessão inválida ou expirada. Faça login novamente.' }, 401);
+    }
+
+    const body = await req.json();
+    const { action, chaveAcesso, cnpjDestinatario, tokenFocus, ambiente, ultNSU } = body;
 
     // Carrega configurações do banco
     const { data: cfgRows } = await admin.from('configuracoes').select('chave, valor');
