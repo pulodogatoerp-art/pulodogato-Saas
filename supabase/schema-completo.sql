@@ -249,7 +249,15 @@ CREATE TABLE IF NOT EXISTS public.configuracoes (
 ALTER TABLE public.configuracoes ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Autenticados leem configuracoes" ON public.configuracoes;
-CREATE POLICY "Autenticados leem configuracoes" ON public.configuracoes FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Autenticados leem configuracoes" ON public.configuracoes FOR SELECT TO authenticated USING (
+  (
+    chave NOT ILIKE '%senha%'
+    AND chave NOT ILIKE '%token%'
+    AND chave NOT ILIKE '%secret%'
+    AND chave NOT ILIKE '%api_key%'
+  )
+  OR (SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))
+);
 
 DROP POLICY IF EXISTS "Admins gerenciam configuracoes" ON public.configuracoes;
 CREATE POLICY "Admins inserem configuracoes" ON public.configuracoes FOR INSERT TO authenticated WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
