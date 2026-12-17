@@ -1,9 +1,12 @@
 import base64
 import gzip
+import http.client
 import json
 import os
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -287,6 +290,55 @@ class TestSefazDfeBridge(unittest.TestCase):
         self.assertEqual(res["eventoTipo"], "210200")
         self.assertEqual(res["eventoCStat"], "135")
         self.assertIn("<nNF>13408</nNF>", res["xmlText"])
+
+
+class TestBridgeAuthAndCors(unittest.TestCase):
+    def test_cors_local_vs_producao(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ALLOWED_ORIGINS", None)
+            self.assertEqual(ag._resolver_allow_origin(None, "127.0.0.1"), ("*", False))
+            self.assertEqual(
+                ag._resolver_allow_origin("https://pulodogato-erp.g-autopecaseacessorios.workers.dev", "0.0.0.0"),
+                ("https://pulodogato-erp.g-autopecaseacessorios.workers.dev", True),
+            )
+            self.assertEqual(
+                ag._resolver_allow_origin("https://evil.example.com", "0.0.0.0"),
+                ("https://pulodogato-erp.g-autopecaseacessorios.workers.dev", True),
+            )
+
+    def test_http_post_exige_jwt_quando_require_auth_true(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ag._criar_handler(require_auth=True, host="0.0.0.0"))
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/health")
+            health_resp = conn.getresponse()
+            health_body = json.loads(health_resp.read().decode("utf-8"))
+            self.assertEqual(health_resp.status, 200)
+            self.assertTrue(health_body["auth_required"])
+
+            conn.request("POST", "/chat", body=b"{}", headers={"Content-Type": "application/json"})
+            unauth_resp = conn.getresponse()
+            unauth_body = json.loads(unauth_resp.read().decode("utf-8"))
+            self.assertEqual(unauth_resp.status, 401)
+            self.assertFalse(unauth_body["ok"])
+
+            with patch.object(ag, "_validar_jwt_supabase", return_value=(True, "")) as mock_jwt:
+                conn.request(
+                    "POST",
+                    "/chat",
+                    body=b"{}",
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer fake-jwt"},
+                )
+                auth_resp = conn.getresponse()
+                auth_resp.read()
+                self.assertEqual(auth_resp.status, 400)
+                mock_jwt.assert_called_once_with("Bearer fake-jwt")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ export const DEFAULT_CONFIG_ESPECIALISTA: ConfiguracaoEspecialistaIA = {
   nvidia_model: 'meta/llama-3.3-70b-instruct',
   gemini_api_key: '',
   gemini_model: 'gemini-4-hydrogen',
-  python_server_url: 'http://127.0.0.1:8765',
+  python_server_url: (import.meta.env?.VITE_SEFAZ_BRIDGE_URL || 'http://127.0.0.1:8765').replace(/\/+$/, ''),
   usar_busca_web: true,
   usar_repositorio: true,
   usar_estoque: true,
@@ -99,6 +99,18 @@ const KEY_CONFIG = 'especialista_ia_config';
 const KEY_REPO = 'especialista_repositorio_docs';
 const MAX_DOCS = 40;
 const MAX_CHARS_DOC = 25000;
+
+async function getBridgeAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    // segue sem token se sessão indisponível
+  }
+  return headers;
+}
 
 const STOP_WORDS = new Set([
   'qual', 'quais', 'para', 'com', 'sem', 'uma', 'uns', 'das', 'dos', 'que', 'tem',
@@ -219,7 +231,7 @@ export async function extrairTextoArquivo(
     try {
       const resp = await fetch(`${baseUrl}/extract-pdf`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getBridgeAuthHeaders(),
         body: JSON.stringify({
           filename: file.name,
           base64: arrayBufferToBase64(buffer),
@@ -501,7 +513,7 @@ export async function consultarEspecialistaIA(params: {
     try {
       const resp = await fetch(`${pyUrl}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getBridgeAuthHeaders(),
         body: JSON.stringify({
           ...payloadBase,
           consultar_estoque: false,

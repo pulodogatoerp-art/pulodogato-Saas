@@ -80,6 +80,18 @@ const UF_CODIGOS: Record<string, string> = {
   '42': 'SC', '43': 'RS', '50': 'MS', '51': 'MT', '52': 'GO', '53': 'DF',
 };
 
+async function getBridgeHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    // segue sem token se sessão indisponível
+  }
+  return headers;
+}
+
 export function getPonteLocalUrl(): string {
   if (typeof window === 'undefined') return DEFAULT_BRIDGE_URL;
   try {
@@ -309,13 +321,14 @@ export async function baixarXmlSefazPorChave(params: {
   let erroPonteLocal = '';
   try {
     if (await verificarPonteSefazLocal()) {
-      const [bridgeConfig, credsA1] = await Promise.all([
+      const [bridgeConfig, credsA1, bridgeHeaders] = await Promise.all([
         getSupabaseBridgeConfig(),
         getCredenciaisA1Cache(),
+        getBridgeHeaders(),
       ]);
       const resBridge = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/baixar`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: bridgeHeaders,
         body: JSON.stringify({
           chaveAcesso: chaveLimpa,
           cnpjDestinatario: params.cnpjDestinatario,
@@ -590,13 +603,14 @@ export async function consultarNotasEmitidasContraCnpj(params: {
   let avisoBridge = '';
   if (ponteLocalDisponivel && cnpjLimpo.length === 14) {
     try {
-      const [bridgeConfig, credsA1] = await Promise.all([
+      const [bridgeConfig, credsA1, bridgeHeaders] = await Promise.all([
         getSupabaseBridgeConfig(),
         getCredenciaisA1Cache(),
+        getBridgeHeaders(),
       ]);
       const res = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/listar`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: bridgeHeaders,
         body: JSON.stringify({
           cnpjDestinatario: cnpjLimpo,
           ufEmitente: params.ufEmitente,
@@ -832,9 +846,10 @@ export async function baixarXmlSefazEmLote(params: {
   if (chavesParaConsultar.length > 0) {
     const ponteOk = await verificarPonteSefazLocal();
     if (ponteOk) {
-      const [bridgeConfig, credsA1] = await Promise.all([
+      const [bridgeConfig, credsA1, bridgeHeaders] = await Promise.all([
         getSupabaseBridgeConfig(),
         getCredenciaisA1Cache(),
+        getBridgeHeaders(),
       ]);
       const BLOCO = 10;
       for (let i = 0; i < chavesParaConsultar.length; i += BLOCO) {
@@ -843,7 +858,7 @@ export async function baixarXmlSefazEmLote(params: {
         try {
           const res = await fetch(`${getPonteLocalUrl()}/sefaz-dfe/baixar-lote`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: bridgeHeaders,
             body: JSON.stringify({
               chaves: chunk,
               cnpjDestinatario: params.cnpjDestinatario,

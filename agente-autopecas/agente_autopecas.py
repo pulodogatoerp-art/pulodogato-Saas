@@ -18,12 +18,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import html as html_lib
 import io
 import json
 import os
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,6 +48,13 @@ if hasattr(sys.stdout, "reconfigure"):
 
 DEFAULT_SUPABASE_URL = "https://kxloxvlguxvvqckiahur.supabase.co"
 DEFAULT_SUPABASE_KEY = "sb_publishable_Ml4kZ3wdccfCZ_TAiu1tzg__-mgizb7"
+DEFAULT_ALLOWED_ORIGINS = (
+    "https://pulodogato-erp.g-autopecaseacessorios.workers.dev,"
+    "http://localhost:8080"
+)
+_JWT_CACHE: dict[str, float] = {}
+_JWT_CACHE_LOCK = threading.Lock()
+_JWT_CACHE_TTL_S = 60.0
 DEFAULT_NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
@@ -580,13 +590,67 @@ def responder_consulta(
     }
 
 
-def _criar_handler():
+def _validar_jwt_supabase(auth_header: str) -> tuple[bool, str]:
+    """Valida o access_token Supabase via /auth/v1/user com cache curto (60s)."""
+    match = re.match(r"^Bearer\s+(\S+)$", (auth_header or "").strip(), re.IGNORECASE)
+    if not match:
+        return False, "Autenticação obrigatória."
+    token = match.group(1)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = time.monotonic()
+
+    with _JWT_CACHE_LOCK:
+        exp = _JWT_CACHE.get(token_hash)
+        if exp and exp > now:
+            return True, ""
+        if exp:
+            _JWT_CACHE.pop(token_hash, None)
+
+    supa_url = (os.environ.get("SUPABASE_URL") or DEFAULT_SUPABASE_URL).rstrip("/")
+    supa_key = os.environ.get("SUPABASE_KEY") or DEFAULT_SUPABASE_KEY
+    req = urllib.request.Request(
+        f"{supa_url}/auth/v1/user",
+        headers={"apikey": supa_key, "Authorization": f"Bearer {token}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            if resp.status == 200:
+                with _JWT_CACHE_LOCK:
+                    if len(_JWT_CACHE) > 256:
+                        _JWT_CACHE.clear()
+                    _JWT_CACHE[token_hash] = now + _JWT_CACHE_TTL_S
+                return True, ""
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return False, "Sessão inválida ou expirada."
+        return False, f"Falha ao validar sessão (HTTP {exc.code})."
+    except Exception:
+        return False, "Não foi possível validar sua sessão."
+    return False, "Sessão inválida."
+
+
+def _resolver_allow_origin(req_origin: str | None, host: str) -> tuple[str, bool]:
+    raw_env = (os.environ.get("ALLOWED_ORIGINS") or "").strip()
+    if not raw_env and host == "127.0.0.1":
+        return "*", False
+    allowed = [o.strip().rstrip("/") for o in (raw_env or DEFAULT_ALLOWED_ORIGINS).split(",") if o.strip()]
+    req_norm = (req_origin or "").strip().rstrip("/")
+    if req_norm and req_norm in allowed:
+        return req_norm, True
+    return (allowed[0] if allowed else "https://pulodogato-erp.g-autopecaseacessorios.workers.dev"), True
+
+
+def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
     class EspecialistaHTTPHandler(BaseHTTPRequestHandler):
         def _send_json(self, code: int, body: dict[str, Any]) -> None:
             raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            allow_origin, use_vary = _resolver_allow_origin(self.headers.get("Origin"), host)
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Origin", allow_origin)
+            if use_vary:
+                self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Content-Length", str(len(raw)))
@@ -615,12 +679,19 @@ def _criar_handler():
                         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
                         "pypdf_available": has_pypdf,
                         "sefaz_dfe_available": bool(sefaz_dfe_bridge and sefaz_dfe_bridge.CRYPTOGRAPHY_AVAILABLE),
+                        "auth_required": require_auth,
                     },
                 )
                 return
             self._send_json(404, {"ok": False, "erro": "Rota não encontrada."})
 
         def do_POST(self) -> None:  # noqa: N802
+            if require_auth:
+                ok_auth, err_auth = _validar_jwt_supabase(self.headers.get("Authorization") or "")
+                if not ok_auth:
+                    self._send_json(401, {"ok": False, "erro": err_auth})
+                    return
+
             length = int(self.headers.get("Content-Length") or 0)
             raw_body = self.rfile.read(length) if length > 0 else b""
             route = self.path.rstrip("/")
@@ -694,9 +765,12 @@ def _criar_handler():
     return EspecialistaHTTPHandler
 
 
-def executar_servidor_http(port: int = 8765) -> None:
-    server = ThreadingHTTPServer(("127.0.0.1", port), _criar_handler())
-    print(f"Agente Autopeças PULO DO GATO ouvindo em http://127.0.0.1:{port}")
+def executar_servidor_http(port: int = 8765, host: str | None = None) -> None:
+    bind_host = (host or os.environ.get("HOST") or "127.0.0.1").strip()
+    env_auth = (os.environ.get("BRIDGE_REQUIRE_AUTH") or "").strip().lower()
+    require_auth = bind_host != "127.0.0.1" or env_auth in ("1", "true", "yes")
+    server = ThreadingHTTPServer((bind_host, port), _criar_handler(require_auth=require_auth, host=bind_host))
+    print(f"Agente Autopeças PULO DO GATO ouvindo em http://{bind_host}:{port} (auth={require_auth})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -728,13 +802,14 @@ def main() -> int:
     parser.add_argument("--codigo", help="Consulta direta por código/referência")
     parser.add_argument("--web", help="Pesquisa rápida na internet (DuckDuckGo)")
     parser.add_argument("--segmento", default="Todos", help="Carro, Moto, Pesado, Agrícola ou Todos")
-    parser.add_argument("--serve", action="store_true", help="Inicia ponte HTTP local para o SaaS")
-    parser.add_argument("--port", type=int, default=8765, help="Porta da ponte HTTP local (padrão 8765)")
+    parser.add_argument("--serve", action="store_true", help="Inicia ponte HTTP para o SaaS")
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"), help="Host de escuta (padrão 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")), help="Porta HTTP (padrão 8765)")
     parser.add_argument("--json", action="store_true", help="Imprime saída em JSON")
     args = parser.parse_args()
 
     if args.serve:
-        executar_servidor_http(args.port)
+        executar_servidor_http(args.port, args.host)
         return 0
 
     if args.estoque:

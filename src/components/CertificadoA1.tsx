@@ -97,9 +97,12 @@ export default function CertificadoA1() {
           let bin = '';
           for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
           const pfxBase64 = btoa(bin);
+          const { data: sess } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+          const bridgeHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (sess?.session?.access_token) bridgeHeaders.Authorization = `Bearer ${sess.session.access_token}`;
           await fetch(`${bridgeUrl}/sefaz-dfe/salvar-certificado`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: bridgeHeaders,
             body: JSON.stringify({ pfxBase64, arquivo: fileName }),
           }).catch(() => null);
         }
