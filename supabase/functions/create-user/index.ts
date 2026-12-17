@@ -37,13 +37,14 @@ Deno.serve(async (req) => {
     const adminClient = createClient(supabaseUrl, supabaseKey);
 
     // Check if caller is admin
-    const { data: roleData } = await adminClient
+    const { data: roles, error: roleQueryErr } = await adminClient
       .from("user_roles")
       .select("role")
-      .eq("user_id", caller.id)
-      .single();
+      .eq("user_id", caller.id);
 
-    if (roleData?.role !== "admin") throw new Error("Apenas administradores podem criar usuários");
+    if (roleQueryErr || !(roles ?? []).some((r: { role: string }) => r.role === "admin")) {
+      throw new Error("Apenas administradores podem gerenciar usuários");
+    }
 
     const body = await req.json();
     const action = body.action ?? "create";

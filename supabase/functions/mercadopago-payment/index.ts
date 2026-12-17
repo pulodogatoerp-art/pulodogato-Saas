@@ -39,12 +39,11 @@ serve(async (req) => {
 
     // Role check
     const adminClient = createClient(supabaseUrl, serviceKey);
-    const { data: roleRow } = await adminClient
+    const { data: roleRows, error: roleErr } = await adminClient
       .from('user_roles')
       .select('role')
-      .eq('user_id', user.id)
-      .maybeSingle();
-    if (!roleRow || !ALLOWED_ROLES.includes(roleRow.role)) {
+      .eq('user_id', user.id);
+    if (roleErr || !(roleRows ?? []).some((r: { role: string }) => ALLOWED_ROLES.includes(r.role))) {
       return jsonError('Forbidden', 403);
     }
 
