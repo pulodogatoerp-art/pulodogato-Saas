@@ -5,13 +5,12 @@ import { consumeInactivityLogoutNotice, touchLastActivity } from '@/hooks/useIna
 import logoPuloDoGato from '@/assets/logo-pulo-do-gato.jpg';
 import { Eye, EyeOff, Mail, Lock, Loader2, Clock } from 'lucide-react';
 
-type Mode = 'login' | 'register' | 'forgot';
+type Mode = 'login' | 'forgot';
 
 export default function Login() {
   const [mode, setMode] = useState<Mode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [nome, setNome] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [inactivityNotice, setInactivityNotice] = useState(() => consumeInactivityLogoutNotice());
@@ -27,18 +26,6 @@ export default function Login() {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
         touchLastActivity();
-      } else if (mode === 'register') {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: { data: { nome } },
-        });
-        if (error) throw error;
-        toast({
-          title: 'Cadastro realizado!',
-          description: 'Verifique seu e-mail para confirmar a conta.',
-        });
-        setMode('login');
       } else if (mode === 'forgot') {
         const { error } = await supabase.auth.resetPasswordForEmail(email, {
           redirectTo: `${window.location.origin}/reset-password`,
@@ -63,7 +50,6 @@ export default function Login() {
 
   const titles: Record<Mode, string> = {
     login: 'Entrar na plataforma',
-    register: 'Criar nova conta',
     forgot: 'Recuperar senha',
   };
 
@@ -107,7 +93,7 @@ export default function Login() {
           <div className="rounded-2xl border p-8" style={{ background: 'hsl(var(--sidebar-accent))', borderColor: 'hsl(var(--sidebar-border))' }}>
             <h1 className="text-xl font-bold text-white mb-1">{titles[mode]}</h1>
             <p className="text-sm mb-6" style={{ color: 'hsl(var(--sidebar-foreground))' }}>
-              {mode === 'login' ? 'Bem-vindo de volta!' : mode === 'register' ? 'Preencha os dados abaixo' : 'Enviaremos um link de redefinição'}
+              {mode === 'login' ? 'Bem-vindo de volta!' : 'Enviaremos um link de redefinição'}
             </p>
 
             {inactivityNotice && mode === 'login' && (
@@ -121,21 +107,6 @@ export default function Login() {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {mode === 'register' && (
-                <div>
-                  <label className="block text-xs font-medium mb-1.5" style={{ color: 'hsl(var(--sidebar-foreground))' }}>Nome completo</label>
-                  <input
-                    type="text"
-                    value={nome}
-                    onChange={e => setNome(e.target.value)}
-                    required
-                    placeholder="Seu nome"
-                    className="w-full rounded-lg px-4 py-2.5 text-sm text-white placeholder:text-white/30 outline-none focus:ring-2 border"
-                    style={{ background: 'hsl(var(--sidebar-background))', borderColor: 'hsl(var(--sidebar-border))', '--tw-ring-color': 'hsl(var(--primary))' } as any}
-                  />
-                </div>
-              )}
-
               <div>
                 <label className="block text-xs font-medium mb-1.5" style={{ color: 'hsl(var(--sidebar-foreground))' }}>E-mail</label>
                 <div className="relative">
@@ -189,18 +160,16 @@ export default function Login() {
                 style={{ background: 'hsl(var(--primary))' }}
               >
                 {loading && <Loader2 size={15} className="animate-spin" />}
-                {mode === 'login' ? 'Entrar' : mode === 'register' ? 'Criar conta' : 'Enviar link'}
+                {mode === 'login' ? 'Entrar' : 'Enviar link'}
               </button>
             </form>
 
             <div className="mt-5 text-center text-xs" style={{ color: 'hsl(var(--sidebar-foreground))' }}>
               {mode === 'login' ? (
-                <>Não tem conta?{' '}
-                  <button onClick={() => setMode('register')} className="font-semibold hover:underline" style={{ color: 'hsl(var(--primary))' }}>Cadastre-se</button>
-                </>
+                <p className="opacity-75">Acesso comercial interno. Novos usuários são cadastrados apenas pelo administrador.</p>
               ) : (
-                <>Já tem conta?{' '}
-                  <button onClick={() => setMode('login')} className="font-semibold hover:underline" style={{ color: 'hsl(var(--primary))' }}>Entrar</button>
+                <>Voltar para{' '}
+                  <button type="button" onClick={() => setMode('login')} className="font-semibold hover:underline" style={{ color: 'hsl(var(--primary))' }}>Entrar</button>
                 </>
               )}
             </div>

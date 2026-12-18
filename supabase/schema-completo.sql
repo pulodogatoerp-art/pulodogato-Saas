@@ -74,7 +74,7 @@ CREATE POLICY "Admins inserem roles" ON public.user_roles FOR INSERT TO authenti
 CREATE POLICY "Admins atualizam roles" ON public.user_roles FOR UPDATE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role))) WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 CREATE POLICY "Admins removem roles" ON public.user_roles FOR DELETE TO authenticated USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
 
--- TRIGGER AUTOMÁTICO: O primeiro usuário criado torna-se Administrador automaticamente
+-- TRIGGER AUTOMÁTICO: O primeiro usuário criado torna-se Administrador; demais usuários apenas via admin
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -83,18 +83,23 @@ SET search_path = ''
 AS $$
 DECLARE
   is_first_user BOOLEAN;
+  is_admin_created BOOLEAN;
 BEGIN
+  SELECT NOT EXISTS (SELECT 1 FROM public.user_roles) INTO is_first_user;
+  is_admin_created :=
+    COALESCE((NEW.raw_app_meta_data->>'created_by_admin')::boolean, false)
+    OR (NEW.email_confirmed_at IS NOT NULL);
+
+  IF NOT is_first_user AND NOT is_admin_created THEN
+    RAISE EXCEPTION 'Cadastro externo desativado. Solicite seu acesso ao administrador.';
+  END IF;
+
   INSERT INTO public.profiles (id, nome)
   VALUES (NEW.id, COALESCE(NEW.raw_user_meta_data->>'nome', split_part(NEW.email, '@', 1)))
   ON CONFLICT (id) DO NOTHING;
 
-  SELECT NOT EXISTS (SELECT 1 FROM public.user_roles) INTO is_first_user;
-
   IF is_first_user THEN
     INSERT INTO public.user_roles (user_id, role) VALUES (NEW.id, 'admin')
-    ON CONFLICT (user_id, role) DO NOTHING;
-  ELSE
-    INSERT INTO public.user_roles (user_id, role) VALUES (NEW.id, 'vendedor')
     ON CONFLICT (user_id, role) DO NOTHING;
   END IF;
 
@@ -406,16 +411,11 @@ INSERT INTO storage.buckets (id, name, public)
 VALUES ('certificados-a1', 'certificados-a1', false)
 ON CONFLICT (id) DO NOTHING;
 
-DROP POLICY IF EXISTS "Autenticados leem certificados-a1" ON storage.objects;
-CREATE POLICY "Autenticados leem certificados-a1"
-ON storage.objects FOR SELECT TO authenticated
-USING (bucket_id = 'certificados-a1');
-
-DROP POLICY IF EXISTS "Admins gerenciam certificados-a1" ON storage.objects;
-CREATE POLICY "Admins gerenciam certificados-a1"
+DROP POLICY IF EXISTS "Admins gerenciam certificados A1" ON storage.objects;
+CREATE POLICY "Admins gerenciam certificados A1"
 ON storage.objects FOR ALL TO authenticated
-USING (bucket_id = 'certificados-a1' AND (SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)))
-WITH CHECK (bucket_id = 'certificados-a1' AND (SELECT private.has_role((SELECT auth.uid()), 'admin'::public.app_role)));
+USING (bucket_id = 'certificados-a1' AND private.has_role((SELECT auth.uid()), 'admin'::public.app_role))
+WITH CHECK (bucket_id = 'certificados-a1' AND private.has_role((SELECT auth.uid()), 'admin'::public.app_role));
 
 -- 16. INDICES DE PERFORMANCE (CHAVES ESTRANGEIRAS E CONSULTAS FREQUENTES)
 CREATE INDEX IF NOT EXISTS idx_lotes_produto_id_created_at ON public.lotes (produto_id, created_at DESC);

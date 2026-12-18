@@ -102,14 +102,15 @@ Deno.serve(async (req) => {
       password,
       email_confirm: true,
       user_metadata: { nome: nome.trim() },
+      app_metadata: { created_by_admin: true },
     });
 
     if (createErr) throw createErr;
 
-    // Assign role
+    // Assign role (upsert avoids duplicate role errors)
     const { error: roleErr } = await adminClient
       .from("user_roles")
-      .insert({ user_id: newUser.user.id, role });
+      .upsert({ user_id: newUser.user.id, role }, { onConflict: "user_id,role" });
 
     if (roleErr) throw roleErr;
 
