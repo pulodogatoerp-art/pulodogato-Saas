@@ -6,6 +6,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import Layout from "./components/Layout";
 import Login from "./pages/Login";
 import { AuthProvider, useAuth } from "./hooks/useAuth";
+import { useInactivityLogout } from "./hooks/useInactivityLogout";
 import { CadastroModalProvider } from "./contexts/CadastroModalContext";
 import { Loader2 } from "lucide-react";
 
@@ -46,6 +47,7 @@ function PageLoader({ fullScreen = false }: { fullScreen?: boolean }) {
 
 function AppRoutes() {
   const { user, loading } = useAuth();
+  useInactivityLogout({ enabled: Boolean(user) });
 
   if (loading) {
     return <PageLoader fullScreen />;

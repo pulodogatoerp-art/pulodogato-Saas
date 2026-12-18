@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { consumeInactivityLogoutNotice, touchLastActivity } from '@/hooks/useInactivityLogout';
 import logoPuloDoGato from '@/assets/logo-pulo-do-gato.jpg';
-import { Eye, EyeOff, Mail, Lock, Loader2 } from 'lucide-react';
+import { Eye, EyeOff, Mail, Lock, Loader2, Clock } from 'lucide-react';
 
 type Mode = 'login' | 'register' | 'forgot';
 
@@ -13,16 +14,19 @@ export default function Login() {
   const [nome, setNome] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [inactivityNotice, setInactivityNotice] = useState(() => consumeInactivityLogoutNotice());
   const { toast } = useToast();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setInactivityNotice(false);
     setLoading(true);
 
     try {
       if (mode === 'login') {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
+        touchLastActivity();
       } else if (mode === 'register') {
         const { error } = await supabase.auth.signUp({
           email,
@@ -105,6 +109,16 @@ export default function Login() {
             <p className="text-sm mb-6" style={{ color: 'hsl(var(--sidebar-foreground))' }}>
               {mode === 'login' ? 'Bem-vindo de volta!' : mode === 'register' ? 'Preencha os dados abaixo' : 'Enviaremos um link de redefinição'}
             </p>
+
+            {inactivityNotice && mode === 'login' && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+              >
+                <Clock size={15} className="mt-0.5 flex-shrink-0 text-amber-400" />
+                <span>Sessão encerrada automaticamente após 60 minutos sem atividade. Faça login novamente.</span>
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
               {mode === 'register' && (
