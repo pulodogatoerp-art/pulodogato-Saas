@@ -101,6 +101,12 @@ export function getPonteLocalUrl(): string {
   }
 }
 
+let bridgeHasServerVault = false;
+
+export function ponteTemCofreA1Servidor(): boolean {
+  return bridgeHasServerVault;
+}
+
 export async function verificarPonteSefazLocal(): Promise<boolean> {
   const url = getPonteLocalUrl();
   // Em produção HTTPS, o navegador bloqueia http:// local (Mixed Content); falha rápido para usar Edge Function
@@ -116,6 +122,7 @@ export async function verificarPonteSefazLocal(): Promise<boolean> {
     });
     if (!res.ok) return false;
     const data = await res.json();
+    bridgeHasServerVault = Boolean(data?.a1_vault_configured);
     return Boolean(data?.ok && data?.sefaz_dfe_available);
   } catch {
     return false;
@@ -162,6 +169,10 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 async function getCredenciaisA1Cache(): Promise<{ pfxBase64?: string; pfxPassword?: string }> {
+  // Quando o cofre AES-256-GCM do servidor Oracle está ativo, o navegador nunca baixa .pfx nem lê a senha
+  if (bridgeHasServerVault) {
+    return {};
+  }
   try {
     const { data: rows } = await (supabase as any)
       .from('configuracoes')

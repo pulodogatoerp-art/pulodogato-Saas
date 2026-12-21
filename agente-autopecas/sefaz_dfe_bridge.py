@@ -35,6 +35,7 @@ from typing import Any, Iterator
 try:
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives.serialization import pkcs12
 
     CRYPTOGRAPHY_AVAILABLE = True
@@ -67,6 +68,8 @@ SOAP_ACTIONS = {
 }
 
 LOCAL_CERTS_DIR = Path(__file__).resolve().parent / ".local-certs"
+A1_VAULT_FILE = LOCAL_CERTS_DIR / "a1-vault.enc"
+A1_VAULT_AAD = b"pulodogato:a1-vault:v1"
 _CACHE_PROC_NFE: dict[str, str] = {}
 
 
@@ -218,8 +221,121 @@ def _buscar_pfx_local_dir() -> bytes | None:
 MAX_PFX_BYTES = 256 * 1024
 
 
-def salvar_certificado_local(pfx_base64: str, filename: str = "certificado-a1.pfx") -> dict[str, Any]:
-    """Salva uma cópia local gitignored do .pfx para uso direto da ponte HTTP/1.1."""
+def _obter_chave_cofre() -> bytes | None:
+    raw = (os.environ.get("A1_VAULT_KEY") or "").strip()
+    if not raw:
+        return None
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def tem_cofre_a1() -> bool:
+    return bool(_obter_chave_cofre() and A1_VAULT_FILE.is_file())
+
+
+def salvar_cofre_a1(pfx_bytes: bytes, password: str, filename: str = "certificado-a1.pfx") -> dict[str, Any]:
+    """Salva o Certificado A1 (.pfx + senha) cifrado com AES-256-GCM em disco (0600)."""
+    if not CRYPTOGRAPHY_AVAILABLE:
+        raise RuntimeError("Biblioteca 'cryptography' não instalada no Python.")
+    key = _obter_chave_cofre()
+    if not key:
+        raise RuntimeError("A1_VAULT_KEY não configurada no servidor.")
+    if not pfx_bytes:
+        raise ValueError("Arquivo .pfx vazio.")
+    if len(pfx_bytes) > MAX_PFX_BYTES:
+        raise ValueError("Arquivo .pfx excede o limite máximo de 256 KB.")
+    if pfx_bytes[0] != 0x30:
+        raise ValueError("Arquivo .pfx inválido.")
+    if not password:
+        raise ValueError("Senha do Certificado Digital A1 é obrigatória.")
+
+    try:
+        private_key, cert, _ = pkcs12.load_key_and_certificates(pfx_bytes, password.encode("utf-8"))
+    except Exception as exc:
+        raise ValueError("Senha do Certificado Digital A1 incorreta ou arquivo .pfx incompatível.") from exc
+    if private_key is None or cert is None:
+        raise ValueError("Certificado A1 inválido: chave privada ou certificado X.509 ausente no .pfx.")
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename or "certificado-a1.pfx").name)
+    if not re.search(r"\.(pfx|p12)$", safe_name, re.IGNORECASE):
+        safe_name += ".pfx"
+
+    payload_bytes = json.dumps(
+        {
+            "pfx_b64": base64.b64encode(pfx_bytes).decode("ascii"),
+            "password": password,
+            "arquivo": safe_name,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(key).encrypt(nonce, payload_bytes, A1_VAULT_AAD)
+    blob = b"\x01" + nonce + ciphertext
+
+    LOCAL_CERTS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = A1_VAULT_FILE.with_suffix(".enc.tmp")
+    tmp_path.write_bytes(blob)
+    try:
+        os.chmod(tmp_path, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp_path, A1_VAULT_FILE)
+    try:
+        os.chmod(A1_VAULT_FILE, 0o600)
+    except OSError:
+        pass
+
+    return {"ok": True, "vault": True, "arquivo": safe_name, "tamanho": len(pfx_bytes)}
+
+
+def carregar_cofre_a1() -> tuple[bytes, str] | None:
+    """Carrega (pfx_bytes, password) do cofre AES-256-GCM no servidor."""
+    if not CRYPTOGRAPHY_AVAILABLE:
+        return None
+    key = _obter_chave_cofre()
+    if not key or not A1_VAULT_FILE.is_file():
+        return None
+    try:
+        blob = A1_VAULT_FILE.read_bytes()
+        if len(blob) < 14 or blob[0] != 1:
+            return None
+        nonce = blob[1:13]
+        ciphertext = blob[13:]
+        plaintext = AESGCM(key).decrypt(nonce, ciphertext, A1_VAULT_AAD)
+        data = json.loads(plaintext.decode("utf-8"))
+        pfx_bytes = base64.b64decode(str(data.get("pfx_b64") or ""))
+        password = str(data.get("password") or "")
+        if not pfx_bytes or not password:
+            return None
+        return pfx_bytes, password
+    except Exception:
+        return None
+
+
+def salvar_certificado_local(pfx_base64: str, filename: str = "certificado-a1.pfx", pfx_password: str = "") -> dict[str, Any]:
+    """Salva o A1 no cofre AES-256-GCM (quando A1_VAULT_KEY + senha presentes) ou fallback local."""
+    password = str(pfx_password or "")
+    has_vault_key = bool(_obter_chave_cofre())
+
+    if password and has_vault_key:
+        if pfx_base64 and str(pfx_base64).strip():
+            raw = base64.b64decode(str(pfx_base64).strip())
+        else:
+            existing = carregar_cofre_a1()
+            if not existing:
+                raise ValueError("Envie o arquivo .pfx antes de atualizar apenas a senha.")
+            raw = existing[0]
+        res = salvar_cofre_a1(raw, password, filename)
+        if LOCAL_CERTS_DIR.is_dir():
+            for p in LOCAL_CERTS_DIR.iterdir():
+                if p.is_file() and re.search(r"\.(pfx|p12)$", p.name, re.IGNORECASE):
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+        return res
+
     if not pfx_base64 or not str(pfx_base64).strip():
         raise ValueError("Conteúdo base64 do certificado .pfx é obrigatório.")
     raw = base64.b64decode(str(pfx_base64).strip())
@@ -235,45 +351,59 @@ def salvar_certificado_local(pfx_base64: str, filename: str = "certificado-a1.pf
         safe_name += ".pfx"
     destino = LOCAL_CERTS_DIR / safe_name
     destino.write_bytes(raw)
-    return {"ok": True, "arquivo": safe_name, "tamanho": len(raw)}
+    return {"ok": True, "vault": False, "arquivo": safe_name, "tamanho": len(raw)}
 
 
-def carregar_certificado_a1(payload: dict[str, Any], config_map: dict[str, str], base_url: str, headers: dict[str, str]) -> dict[str, Any]:
+def carregar_certificado_a1(
+    payload: dict[str, Any],
+    config_map: dict[str, str],
+    base_url: str,
+    headers: dict[str, str],
+    allow_auto_hydrate_vault: bool = False,
+) -> dict[str, Any]:
     """Carrega chave privada, cadeia PEM e DER do Certificado Digital A1 (.pfx/.p12)."""
     if not CRYPTOGRAPHY_AVAILABLE:
         raise RuntimeError("Biblioteca 'cryptography' não instalada no Python para leitura de Certificado A1 (.pfx).")
 
-    password = str(
-        payload.get("pfxPassword")
-        or config_map.get("nfe_certificado_senha")
-        or os.environ.get("SEFAZ_PFX_PASSWORD")
-        or ""
-    )
-    if not password:
-        raise ValueError(
-            "Senha do Certificado Digital A1 não informada/configurada. Salve a senha em Configuração Fiscal -> Certificado Digital A1."
-        )
-
+    loaded_from_vault = False
     pfx_bytes: bytes | None = None
+    password = ""
 
-    if payload.get("pfxBase64"):
-        pfx_bytes = base64.b64decode(str(payload["pfxBase64"]))
+    # Prioridade 1: cofre AES-256-GCM server-side (permite estoque/vendedor sem baixar .pfx no navegador)
+    vault_data = carregar_cofre_a1()
+    if vault_data is not None:
+        pfx_bytes, password = vault_data
+        loaded_from_vault = True
     else:
-        pfx_path_str = str(payload.get("pfxPath") or os.environ.get("SEFAZ_PFX_PATH") or "").strip()
-        if pfx_path_str and Path(pfx_path_str).is_file():
-            pfx_bytes = Path(pfx_path_str).read_bytes()
-
-    if not pfx_bytes:
-        pfx_bytes = _buscar_pfx_local_dir()
-
-    if not pfx_bytes:
-        arquivo = config_map.get("nfe_certificado_arquivo", "")
-        pfx_bytes = _baixar_pfx_supabase_storage(base_url, headers, arquivo_preferido=arquivo)
-
-    if not pfx_bytes:
-        raise FileNotFoundError(
-            "Certificado Digital A1 (.pfx) não encontrado no Storage nem em SEFAZ_PFX_PATH. Verifique a Configuração Fiscal ou a sessão do usuário."
+        password = str(
+            payload.get("pfxPassword")
+            or config_map.get("nfe_certificado_senha")
+            or os.environ.get("SEFAZ_PFX_PASSWORD")
+            or ""
         )
+        if not password:
+            raise ValueError(
+                "Senha do Certificado Digital A1 não informada/configurada. Salve a senha em Configuração Fiscal -> Certificado Digital A1."
+            )
+
+        if payload.get("pfxBase64"):
+            pfx_bytes = base64.b64decode(str(payload["pfxBase64"]))
+        else:
+            pfx_path_str = str(payload.get("pfxPath") or os.environ.get("SEFAZ_PFX_PATH") or "").strip()
+            if pfx_path_str and Path(pfx_path_str).is_file():
+                pfx_bytes = Path(pfx_path_str).read_bytes()
+
+        if not pfx_bytes:
+            pfx_bytes = _buscar_pfx_local_dir()
+
+        if not pfx_bytes:
+            arquivo = config_map.get("nfe_certificado_arquivo", "")
+            pfx_bytes = _baixar_pfx_supabase_storage(base_url, headers, arquivo_preferido=arquivo)
+
+        if not pfx_bytes:
+            raise FileNotFoundError(
+                "Certificado Digital A1 (.pfx) não encontrado no cofre do servidor nem no Storage. Peça ao administrador para validar em Configuração Fiscal."
+            )
 
     try:
         private_key, cert, additional_certs = pkcs12.load_key_and_certificates(
@@ -286,6 +416,12 @@ def carregar_certificado_a1(payload: dict[str, Any], config_map: dict[str, str],
 
     if private_key is None or cert is None:
         raise ValueError("Certificado A1 inválido: chave privada ou certificado X.509 ausente no .pfx.")
+
+    if allow_auto_hydrate_vault and not loaded_from_vault and _obter_chave_cofre() and not tem_cofre_a1():
+        try:
+            salvar_cofre_a1(pfx_bytes, password, config_map.get("nfe_certificado_arquivo") or "certificado-a1.pfx")
+        except Exception:
+            pass
 
     certs_ordenados = [cert] + list(additional_certs or [])
     cert_chain_pem = b"\n".join(
@@ -702,7 +838,9 @@ def _resolver_parametros_sefaz(payload: dict[str, Any]) -> tuple[dict[str, str],
 def listar_notas_dfe(payload: dict[str, Any]) -> dict[str, Any]:
     """Consulta notas emitidas contra o CNPJ na SEFAZ (NFeDistribuicaoDFe por NSU)."""
     params, base_url, headers, config_map = _resolver_parametros_sefaz(payload)
-    creds = carregar_certificado_a1(payload, config_map, base_url, headers)
+    creds = carregar_certificado_a1(
+        payload, config_map, base_url, headers, allow_auto_hydrate_vault=bool(payload.get("_is_admin"))
+    )
 
     ult_nsu_atual = _limpar_digitos(payload.get("ultNSU") or "0").zfill(15)[-15:]
     max_paginas = max(1, min(20, int(payload.get("maxPaginas") or 10)))
@@ -1002,7 +1140,9 @@ def baixar_xml_dfe(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Chave de acesso inválida (deve conter exatamente 44 dígitos).")
 
     params, base_url, headers, config_map = _resolver_parametros_sefaz(payload)
-    creds = carregar_certificado_a1(payload, config_map, base_url, headers)
+    creds = carregar_certificado_a1(
+        payload, config_map, base_url, headers, allow_auto_hydrate_vault=bool(payload.get("_is_admin"))
+    )
     manifestar = bool(payload.get("manifestarCiencia", True))
 
     with _criar_ssl_context(creds["cert_chain_pem"], creds["key_pem"]) as ssl_ctx:
@@ -1034,7 +1174,9 @@ def baixar_lote_dfe(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Nenhuma chave válida de 44 dígitos informada para baixa em lote.")
 
     params, base_url, headers, config_map = _resolver_parametros_sefaz(payload)
-    creds = carregar_certificado_a1(payload, config_map, base_url, headers)
+    creds = carregar_certificado_a1(
+        payload, config_map, base_url, headers, allow_auto_hydrate_vault=bool(payload.get("_is_admin"))
+    )
     manifestar = bool(payload.get("manifestarCiencia", True))
 
     resultados: list[dict[str, Any]] = []

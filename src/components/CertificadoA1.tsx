@@ -46,6 +46,32 @@ export default function CertificadoA1() {
     },
   });
 
+async function sincronizarCofrePonte(payload: { pfxBase64?: string; pfxPassword?: string; arquivo?: string }): Promise<void> {
+  try {
+    const bridgeUrl = (
+      localStorage.getItem('pulodogato_especialista_bridge_url') ||
+      import.meta.env?.VITE_SEFAZ_BRIDGE_URL ||
+      'http://127.0.0.1:8765'
+    ).replace(/\/+$/, '');
+    const bloqueadoHttps =
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      /^http:\/\//i.test(bridgeUrl);
+    if (bloqueadoHttps) return;
+
+    const { data: sess } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+    const bridgeHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (sess?.session?.access_token) bridgeHeaders.Authorization = `Bearer ${sess.session.access_token}`;
+    await fetch(`${bridgeUrl}/sefaz-dfe/salvar-certificado`, {
+      method: 'POST',
+      headers: bridgeHeaders,
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+  } catch {
+    // Ignora se a ponte estiver indisponível no momento
+  }
+}
+
   const handleSalvarSenha = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!novaSenha) return;
@@ -55,6 +81,7 @@ export default function CertificadoA1() {
         .from('configuracoes')
         .upsert({ chave: 'nfe_certificado_senha', valor: novaSenha, updated_at: new Date().toISOString() }, { onConflict: 'chave' });
       if (error) throw error;
+      await sincronizarCofrePonte({ pfxPassword: novaSenha });
       setMessage('Senha do certificado salva com sucesso.');
       setFailed(false);
       setNovaSenha('');
@@ -80,35 +107,17 @@ export default function CertificadoA1() {
 
       if (uploadError) throw uploadError;
 
-      // Sincroniza cópia gitignored na ponte HTTP/1.1 local (best-effort; ignora em HTTPS quando ponte é http://)
-      try {
-        const bridgeUrl = (
-          localStorage.getItem('pulodogato_especialista_bridge_url') ||
-          import.meta.env?.VITE_SEFAZ_BRIDGE_URL ||
-          'http://127.0.0.1:8765'
-        ).replace(/\/+$/, '');
-        const bloqueadoHttps =
-          typeof window !== 'undefined' &&
-          window.location.protocol === 'https:' &&
-          /^http:\/\//i.test(bridgeUrl);
-        if (!bloqueadoHttps) {
-          const buf = await file.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          let bin = '';
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-          const pfxBase64 = btoa(bin);
-          const { data: sess } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-          const bridgeHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (sess?.session?.access_token) bridgeHeaders.Authorization = `Bearer ${sess.session.access_token}`;
-          await fetch(`${bridgeUrl}/sefaz-dfe/salvar-certificado`, {
-            method: 'POST',
-            headers: bridgeHeaders,
-            body: JSON.stringify({ pfxBase64, arquivo: fileName }),
-          }).catch(() => null);
-        }
-      } catch {
-        // Ignora se a ponte local estiver desligada
-      }
+      // Sincroniza no cofre criptografado da ponte HTTP/1.1 (best-effort)
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const pfxBase64 = btoa(bin);
+      await sincronizarCofrePonte({
+        pfxBase64,
+        pfxPassword: password || undefined,
+        arquivo: fileName,
+      });
 
       // Atualiza configurações com o novo arquivo
       await supabase.from('configuracoes').upsert([

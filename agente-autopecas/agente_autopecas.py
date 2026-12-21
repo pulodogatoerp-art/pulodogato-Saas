@@ -52,9 +52,12 @@ DEFAULT_ALLOWED_ORIGINS = (
     "https://pulodogato-erp.g-autopecaseacessorios.workers.dev,"
     "http://localhost:8080"
 )
-_JWT_CACHE: dict[str, float] = {}
+_JWT_CACHE: dict[str, tuple[float, str]] = {}
 _JWT_CACHE_LOCK = threading.Lock()
+_ROLE_CACHE: dict[str, tuple[float, set[str]]] = {}
+_ROLE_CACHE_LOCK = threading.Lock()
 _JWT_CACHE_TTL_S = 60.0
+_SEFAZ_READ_ROLES = {"admin", "estoque", "vendedor"}
 MAX_BODY_BYTES = 15 * 1024 * 1024
 MAX_PDF_BYTES = 10 * 1024 * 1024
 _RATE_BUCKETS: dict[str, list[float]] = {}
@@ -594,20 +597,20 @@ def responder_consulta(
     }
 
 
-def _validar_jwt_supabase(auth_header: str) -> tuple[bool, str]:
+def _validar_jwt_supabase(auth_header: str) -> tuple[bool, str, str]:
     """Valida o access_token Supabase via /auth/v1/user com cache curto (60s)."""
     match = re.match(r"^Bearer\s+(\S+)$", (auth_header or "").strip(), re.IGNORECASE)
     if not match:
-        return False, "Autenticação obrigatória."
+        return False, "Autenticação obrigatória.", ""
     token = match.group(1)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     now = time.monotonic()
 
     with _JWT_CACHE_LOCK:
-        exp = _JWT_CACHE.get(token_hash)
-        if exp and exp > now:
-            return True, ""
-        if exp:
+        cached = _JWT_CACHE.get(token_hash)
+        if cached and cached[0] > now:
+            return True, "", cached[1]
+        if cached:
             _JWT_CACHE.pop(token_hash, None)
 
     supa_url = (os.environ.get("SUPABASE_URL") or DEFAULT_SUPABASE_URL).rstrip("/")
@@ -620,18 +623,59 @@ def _validar_jwt_supabase(auth_header: str) -> tuple[bool, str]:
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             if resp.status == 200:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                user_id = str(body.get("id") or "").strip()
                 with _JWT_CACHE_LOCK:
                     if len(_JWT_CACHE) > 256:
                         _JWT_CACHE.clear()
-                    _JWT_CACHE[token_hash] = now + _JWT_CACHE_TTL_S
-                return True, ""
+                    _JWT_CACHE[token_hash] = (now + _JWT_CACHE_TTL_S, user_id)
+                return True, "", user_id
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            return False, "Sessão inválida ou expirada."
-        return False, f"Falha ao validar sessão (HTTP {exc.code})."
+            return False, "Sessão inválida ou expirada.", ""
+        return False, f"Falha ao validar sessão (HTTP {exc.code}).", ""
     except Exception:
-        return False, "Não foi possível validar sua sessão."
-    return False, "Sessão inválida."
+        return False, "Não foi possível validar sua sessão.", ""
+    return False, "Sessão inválida.", ""
+
+
+def _obter_roles_supabase(user_id: str, auth_header: str) -> set[str]:
+    """Consulta papéis do usuário autenticado via RLS (zero service_role na VM)."""
+    if not user_id:
+        return set()
+    now = time.monotonic()
+    with _ROLE_CACHE_LOCK:
+        cached = _ROLE_CACHE.get(user_id)
+        if cached and cached[0] > now:
+            return set(cached[1])
+        if cached:
+            _ROLE_CACHE.pop(user_id, None)
+
+    supa_url = (os.environ.get("SUPABASE_URL") or DEFAULT_SUPABASE_URL).rstrip("/")
+    supa_key = os.environ.get("SUPABASE_KEY") or DEFAULT_SUPABASE_KEY
+    encoded_uid = urllib.parse.quote(user_id, safe="")
+    req = urllib.request.Request(
+        f"{supa_url}/rest/v1/user_roles?select=role&user_id=eq.{encoded_uid}",
+        headers={
+            "apikey": supa_key,
+            "Authorization": auth_header.strip(),
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            if resp.status == 200:
+                rows = json.loads(resp.read().decode("utf-8", errors="replace"))
+                roles = {str(r.get("role") or "").strip() for r in rows if isinstance(r, dict) and r.get("role")}
+                with _ROLE_CACHE_LOCK:
+                    if len(_ROLE_CACHE) > 256:
+                        _ROLE_CACHE.clear()
+                    _ROLE_CACHE[user_id] = (now + _JWT_CACHE_TTL_S, roles)
+                return set(roles)
+    except Exception:
+        return set()
+    return set()
 
 
 def _resolver_allow_origin(req_origin: str | None, host: str) -> tuple[str, bool]:
@@ -708,6 +752,7 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
                         "pypdf_available": has_pypdf,
                         "sefaz_dfe_available": bool(sefaz_dfe_bridge and sefaz_dfe_bridge.CRYPTOGRAPHY_AVAILABLE),
+                        "a1_vault_configured": bool(sefaz_dfe_bridge and sefaz_dfe_bridge.tem_cofre_a1()),
                         "auth_required": require_auth,
                     },
                 )
@@ -728,12 +773,24 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                 )
                 return
 
+            caller_roles: set[str] = set()
+            auth_header = self.headers.get("Authorization") or ""
             if require_auth:
-                ok_auth, err_auth = _validar_jwt_supabase(self.headers.get("Authorization") or "")
+                ok_auth, err_auth, caller_uid = _validar_jwt_supabase(auth_header)
                 if not ok_auth:
                     _log_security_event("auth_rejected", ip=client_ip, route=route, status=401)
                     self._send_json(401, {"ok": False, "erro": err_auth})
                     return
+                if route.startswith("/sefaz-dfe/"):
+                    caller_roles = _obter_roles_supabase(caller_uid, auth_header)
+                    if route == "/sefaz-dfe/salvar-certificado" and "admin" not in caller_roles:
+                        _log_security_event("rbac_denied", ip=client_ip, route=route, status=403)
+                        self._send_json(403, {"ok": False, "erro": "Apenas administradores podem atualizar o Certificado Digital A1."})
+                        return
+                    if route != "/sefaz-dfe/salvar-certificado" and not (caller_roles & _SEFAZ_READ_ROLES):
+                        _log_security_event("rbac_denied", ip=client_ip, route=route, status=403)
+                        self._send_json(403, {"ok": False, "erro": "Sem permissão para consultar a SEFAZ."})
+                        return
 
             raw_len = (self.headers.get("Content-Length") or "0").strip()
             try:
@@ -800,6 +857,10 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                     return
                 try:
                     payload = json.loads(raw_body.decode("utf-8") or "{}")
+                    if not isinstance(payload, dict):
+                        payload = {}
+                    # Sempre sobrescreve _is_admin server-side
+                    payload["_is_admin"] = bool("admin" in caller_roles) if require_auth else True
                     if route == "/sefaz-dfe/listar":
                         res = sefaz_dfe_bridge.listar_notas_dfe(payload)
                         self._send_json(200, res)
@@ -810,6 +871,7 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                         res = sefaz_dfe_bridge.salvar_certificado_local(
                             str(payload.get("pfxBase64") or ""),
                             str(payload.get("arquivo") or "certificado-a1.pfx"),
+                            pfx_password=str(payload.get("pfxPassword") or ""),
                         )
                         self._send_json(200, res)
                     else:

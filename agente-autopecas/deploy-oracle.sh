@@ -82,8 +82,16 @@ BRIDGE_REQUIRE_AUTH=true
 ALLOWED_ORIGINS=https://pulodogato-erp.g-autopecaseacessorios.workers.dev,http://localhost:8080
 EOF
 fi
+if ! grep -q '^A1_VAULT_KEY=' "${ENV_FILE}"; then
+  VAULT_KEY="$(openssl rand -base64 32)"
+  printf '\nA1_VAULT_KEY=%s\n' "${VAULT_KEY}" >> "${ENV_FILE}"
+fi
+chmod 600 "${ENV_FILE}"
 
 docker build -t "${APP_NAME}:latest" "${SCRIPT_DIR}"
+APP_UID="$(docker run --rm --entrypoint id "${APP_NAME}:latest" -u)"
+chown -R "${APP_UID}:${APP_UID}" "${CERT_DIR}"
+chmod 700 "${CERT_DIR}"
 docker rm -f "${APP_NAME}" >/dev/null 2>&1 || true
 docker run -d \
   --name "${APP_NAME}" \

@@ -325,7 +325,7 @@ class TestBridgeAuthAndCors(unittest.TestCase):
             self.assertEqual(unauth_resp.status, 401)
             self.assertFalse(unauth_body["ok"])
 
-            with patch.object(ag, "_validar_jwt_supabase", return_value=(True, "")) as mock_jwt:
+            with patch.object(ag, "_validar_jwt_supabase", return_value=(True, "", "user-123")) as mock_jwt:
                 conn.request(
                     "POST",
                     "/chat",
@@ -392,6 +392,115 @@ class TestBridgeAuthAndCors(unittest.TestCase):
         invalid_der_b64 = base64.b64encode(b"NAO_DER").decode("ascii")
         with self.assertRaises(ValueError):
             dfe.salvar_certificado_local(invalid_der_b64, "invalido.pfx")
+
+
+    def test_cofre_a1_criptografado_e_rbac_sefaz(self):
+        from datetime import datetime, timedelta, timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives.serialization import pkcs12
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TESTE A1")])
+        now = datetime.now(timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=30))
+            .sign(key, hashes.SHA256())
+        )
+        pfx_pwd = "S3nhaForteA1!"
+        pfx_bytes = pkcs12.serialize_key_and_certificates(
+            b"teste-a1",
+            key,
+            cert,
+            None,
+            serialization.BestAvailableEncryption(pfx_pwd.encode("utf-8")),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            certs_dir = Path(tmp) / ".local-certs"
+            vault_file = certs_dir / "a1-vault.enc"
+            with (
+                patch.object(dfe, "LOCAL_CERTS_DIR", certs_dir),
+                patch.object(dfe, "A1_VAULT_FILE", vault_file),
+                patch.dict(os.environ, {"A1_VAULT_KEY": "chave-mestra-teste-256bits"}),
+            ):
+                self.assertFalse(dfe.tem_cofre_a1())
+                with self.assertRaises(ValueError):
+                    dfe.salvar_cofre_a1(pfx_bytes, "senha-errada", "teste.pfx")
+
+                res = dfe.salvar_cofre_a1(pfx_bytes, pfx_pwd, "teste.pfx")
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["vault"])
+                self.assertTrue(dfe.tem_cofre_a1())
+                self.assertNotIn(pfx_pwd.encode("utf-8"), vault_file.read_bytes())
+
+                loaded = dfe.carregar_cofre_a1()
+                self.assertIsNotNone(loaded)
+                self.assertEqual(loaded[0], pfx_bytes)
+                self.assertEqual(loaded[1], pfx_pwd)
+
+        # RBAC tests on HTTP handler
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ag._criar_handler(require_auth=True, host="0.0.0.0"))
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            with (
+                patch.object(ag, "_validar_jwt_supabase", return_value=(True, "", "u-vend")),
+                patch.object(ag, "_obter_roles_supabase", return_value={"vendedor"}),
+            ):
+                conn.request(
+                    "POST",
+                    "/sefaz-dfe/salvar-certificado",
+                    body=b"{}",
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer jwt"},
+                )
+                r1 = conn.getresponse()
+                r1.read()
+                self.assertEqual(r1.status, 403)
+
+            with (
+                patch.object(ag, "_validar_jwt_supabase", return_value=(True, "", "u-caixa")),
+                patch.object(ag, "_obter_roles_supabase", return_value={"caixa"}),
+            ):
+                conn.request(
+                    "POST",
+                    "/sefaz-dfe/listar",
+                    body=b"{}",
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer jwt"},
+                )
+                r2 = conn.getresponse()
+                r2.read()
+                self.assertEqual(r2.status, 403)
+
+            with (
+                patch.object(ag, "_validar_jwt_supabase", return_value=(True, "", "u-est")),
+                patch.object(ag, "_obter_roles_supabase", return_value={"estoque"}),
+                patch.object(dfe, "listar_notas_dfe", return_value={"ok": True, "notas": []}) as mock_list,
+            ):
+                conn.request(
+                    "POST",
+                    "/sefaz-dfe/listar",
+                    body=json.dumps({"_is_admin": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer jwt"},
+                )
+                r3 = conn.getresponse()
+                r3.read()
+                self.assertEqual(r3.status, 200)
+                # Garante que _is_admin enviado pelo cliente foi sobrescrito para False
+                self.assertFalse(mock_list.call_args[0][0]["_is_admin"])
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
