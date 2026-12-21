@@ -341,5 +341,58 @@ class TestBridgeAuthAndCors(unittest.TestCase):
             server.server_close()
 
 
+    def test_upload_limits_pdf_validation_rate_limit_e_pfx(self):
+        ag._RATE_BUCKETS.clear()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ag._criar_handler(require_auth=False, host="127.0.0.1"))
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            # 1) Oversized Content-Length -> 413
+            conn.request(
+                "POST",
+                "/chat",
+                body=b"",
+                headers={"Content-Type": "application/json", "Content-Length": str(ag.MAX_BODY_BYTES + 1)},
+            )
+            r_big = conn.getresponse()
+            r_big.read()
+            self.assertEqual(r_big.status, 413)
+
+            # 2) Non-PDF upload to /extract-pdf -> 400
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(
+                "POST",
+                "/extract-pdf",
+                body=b"NOT_A_PDF",
+                headers={"Content-Type": "application/pdf"},
+            )
+            r_pdf = conn.getresponse()
+            r_pdf.read()
+            self.assertEqual(r_pdf.status, 400)
+
+            # 3) Rate limit -> 429
+            ag._RATE_BUCKETS.clear()
+            with patch.dict(os.environ, {"BRIDGE_RATE_LIMIT_MAX": "2", "BRIDGE_RATE_LIMIT_WINDOW_S": "60"}):
+                for expected in (400, 400, 429):
+                    conn.request("POST", "/chat", body=b"{}", headers={"Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    self.assertEqual(resp.status, expected)
+        finally:
+            ag._RATE_BUCKETS.clear()
+            server.shutdown()
+            server.server_close()
+
+        # 4) Oversized and non-DER .pfx rejected
+        oversized_b64 = base64.b64encode(b"\x30" + b"A" * dfe.MAX_PFX_BYTES).decode("ascii")
+        with self.assertRaises(ValueError):
+            dfe.salvar_certificado_local(oversized_b64, "grande.pfx")
+        invalid_der_b64 = base64.b64encode(b"NAO_DER").decode("ascii")
+        with self.assertRaises(ValueError):
+            dfe.salvar_certificado_local(invalid_der_b64, "invalido.pfx")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -55,6 +55,10 @@ DEFAULT_ALLOWED_ORIGINS = (
 _JWT_CACHE: dict[str, float] = {}
 _JWT_CACHE_LOCK = threading.Lock()
 _JWT_CACHE_TTL_S = 60.0
+MAX_BODY_BYTES = 15 * 1024 * 1024
+MAX_PDF_BYTES = 10 * 1024 * 1024
+_RATE_BUCKETS: dict[str, list[float]] = {}
+_RATE_LOCK = threading.Lock()
 DEFAULT_NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
@@ -641,9 +645,31 @@ def _resolver_allow_origin(req_origin: str | None, host: str) -> tuple[str, bool
     return (allowed[0] if allowed else "https://pulodogato-erp.g-autopecaseacessorios.workers.dev"), True
 
 
+def _log_security_event(event: str, **fields: Any) -> None:
+    payload = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, **fields}
+    print(json.dumps(payload, ensure_ascii=False), file=sys.stderr, flush=True)
+
+
+def _check_rate_limit(client_ip: str) -> tuple[bool, int]:
+    max_req = max(1, int(os.environ.get("BRIDGE_RATE_LIMIT_MAX") or "60"))
+    window_s = max(1, int(os.environ.get("BRIDGE_RATE_LIMIT_WINDOW_S") or "60"))
+    now = time.monotonic()
+    with _RATE_LOCK:
+        if len(_RATE_BUCKETS) > 1024:
+            _RATE_BUCKETS.clear()
+        recent = [t for t in _RATE_BUCKETS.get(client_ip, []) if now - t < window_s]
+        if len(recent) >= max_req:
+            _RATE_BUCKETS[client_ip] = recent
+            retry_after = max(1, int(window_s - (now - recent[0])))
+            return False, retry_after
+        recent.append(now)
+        _RATE_BUCKETS[client_ip] = recent
+    return True, 0
+
+
 def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
     class EspecialistaHTTPHandler(BaseHTTPRequestHandler):
-        def _send_json(self, code: int, body: dict[str, Any]) -> None:
+        def _send_json(self, code: int, body: dict[str, Any], extra_headers: dict[str, str] | None = None) -> None:
             raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
             allow_origin, use_vary = _resolver_allow_origin(self.headers.get("Origin"), host)
             self.send_response(code)
@@ -653,6 +679,9 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                 self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for hk, hv in (extra_headers or {}).items():
+                self.send_header(hk, hv)
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -686,15 +715,40 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
             self._send_json(404, {"ok": False, "erro": "Rota não encontrada."})
 
         def do_POST(self) -> None:  # noqa: N802
+            client_ip = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip() or self.client_address[0]
+            route = self.path.rstrip("/")
+
+            allowed_rate, retry_after = _check_rate_limit(client_ip)
+            if not allowed_rate:
+                _log_security_event("rate_limit_exceeded", ip=client_ip, route=route, status=429)
+                self._send_json(
+                    429,
+                    {"ok": False, "erro": "Muitas requisições. Aguarde antes de tentar novamente."},
+                    extra_headers={"Retry-After": str(retry_after)},
+                )
+                return
+
             if require_auth:
                 ok_auth, err_auth = _validar_jwt_supabase(self.headers.get("Authorization") or "")
                 if not ok_auth:
+                    _log_security_event("auth_rejected", ip=client_ip, route=route, status=401)
                     self._send_json(401, {"ok": False, "erro": err_auth})
                     return
 
-            length = int(self.headers.get("Content-Length") or 0)
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self._send_json(400, {"ok": False, "erro": "Content-Length inválido."})
+                return
+            if length < 0:
+                self._send_json(400, {"ok": False, "erro": "Content-Length inválido."})
+                return
+            if length > MAX_BODY_BYTES:
+                _log_security_event("payload_too_large", ip=client_ip, route=route, status=413, content_length=length)
+                self._send_json(413, {"ok": False, "erro": "Payload excede o limite máximo permitido."})
+                return
             raw_body = self.rfile.read(length) if length > 0 else b""
-            route = self.path.rstrip("/")
 
             if route == "/extract-pdf":
                 try:
@@ -704,10 +758,18 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                         pdf_bytes = base64.b64decode(payload.get("base64", ""))
                     else:
                         pdf_bytes = raw_body
+                    if len(pdf_bytes) > MAX_PDF_BYTES:
+                        _log_security_event("pdf_too_large", ip=client_ip, route=route, status=413, bytes=len(pdf_bytes))
+                        self._send_json(413, {"ok": False, "erro": "PDF excede o limite máximo de 10 MB."})
+                        return
+                    if not pdf_bytes.startswith(b"%PDF-"):
+                        self._send_json(400, {"ok": False, "erro": "Arquivo inválido: envie um PDF válido."})
+                        return
                     res = extrair_texto_pdf_bytes(pdf_bytes)
                     self._send_json(200 if res.get("ok") else 422, res)
                 except Exception as exc:
-                    self._send_json(400, {"ok": False, "erro": str(exc)})
+                    _log_security_event("extract_pdf_error", ip=client_ip, route=route, status=400, error_type=type(exc).__name__)
+                    self._send_json(400, {"ok": False, "erro": "Não foi possível processar o arquivo PDF."})
                 return
 
             if route == "/chat":
@@ -728,7 +790,8 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                     )
                     self._send_json(200, res)
                 except Exception as exc:
-                    self._send_json(500, {"ok": False, "erro": str(exc)})
+                    _log_security_event("chat_error", ip=client_ip, route=route, status=500, error_type=type(exc).__name__)
+                    self._send_json(500, {"ok": False, "erro": "Erro interno ao processar a solicitação."})
                 return
 
             if route in ("/sefaz-dfe/listar", "/sefaz-dfe/baixar", "/sefaz-dfe/baixar-lote", "/sefaz-dfe/salvar-certificado"):
@@ -757,7 +820,8 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                 except FileNotFoundError as exc:
                     self._send_json(404, {"ok": False, "erro": str(exc)})
                 except Exception as exc:
-                    self._send_json(500, {"ok": False, "erro": str(exc)})
+                    _log_security_event("sefaz_bridge_error", ip=client_ip, route=route, status=500, error_type=type(exc).__name__)
+                    self._send_json(500, {"ok": False, "erro": "Erro interno ao processar a solicitação."})
                 return
 
             self._send_json(404, {"ok": False, "erro": "Rota não encontrada."})

@@ -1,16 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import forge from 'npm:node-forge@1.3.3';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
-
-const jsonReply = (body: object, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  });
+import { getCorsHeaders } from '../_shared/cors.ts';
 
 const UF_CODES: Record<string, string> = {
   RO: '11', AC: '12', AM: '13', RR: '14', PA: '15', AP: '16', TO: '17',
@@ -289,6 +279,12 @@ function signManifestacaoXml(params: {
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req);
+  const jsonReply = (body: object, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }

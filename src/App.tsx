@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -45,6 +45,11 @@ function PageLoader({ fullScreen = false }: { fullScreen?: boolean }) {
   );
 }
 
+function AdminRoute({ children }: { children: ReactNode }) {
+  const { role } = useAuth();
+  return role === "admin" ? <>{children}</> : <Navigate to="/" replace />;
+}
+
 function AppRoutes() {
   const { user, loading } = useAuth();
   useInactivityLogout({ enabled: Boolean(user) });
@@ -78,10 +83,10 @@ function AppRoutes() {
           <Route path="/financeiro" element={<Financeiro />} />
           <Route path="/importar-nfe" element={<ImportarNFe />} />
           <Route path="/historico-nfe" element={<ImportarNFe defaultTab="historico" />} />
-          <Route path="/usuarios" element={<GestaoUsuarios />} />
+          <Route path="/usuarios" element={<AdminRoute><GestaoUsuarios /></AdminRoute>} />
           <Route path="/configuracoes" element={<Configuracoes />} />
           <Route path="/configuracao-fiscal" element={<ConfiguracaoFiscal />} />
-          <Route path="/integracao-api" element={<ApiIntegracao />} />
+          <Route path="/integracao-api" element={<AdminRoute><ApiIntegracao /></AdminRoute>} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />

@@ -83,6 +83,13 @@ docker run -d \
 echo "==> 5/5 Configurando Caddy HTTPS em https://${DOMAIN}..."
 cat > /etc/caddy/Caddyfile <<EOF
 ${DOMAIN} {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
     reverse_proxy 127.0.0.1:8765
 }
 EOF

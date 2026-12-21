@@ -215,6 +215,9 @@ def _buscar_pfx_local_dir() -> bytes | None:
     return None
 
 
+MAX_PFX_BYTES = 256 * 1024
+
+
 def salvar_certificado_local(pfx_base64: str, filename: str = "certificado-a1.pfx") -> dict[str, Any]:
     """Salva uma cópia local gitignored do .pfx para uso direto da ponte HTTP/1.1."""
     if not pfx_base64 or not str(pfx_base64).strip():
@@ -222,6 +225,10 @@ def salvar_certificado_local(pfx_base64: str, filename: str = "certificado-a1.pf
     raw = base64.b64decode(str(pfx_base64).strip())
     if not raw:
         raise ValueError("Arquivo .pfx vazio.")
+    if len(raw) > MAX_PFX_BYTES:
+        raise ValueError("Arquivo .pfx excede o limite máximo de 256 KB.")
+    if raw[0] != 0x30:
+        raise ValueError("Arquivo .pfx inválido.")
     LOCAL_CERTS_DIR.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename or "certificado-a1.pfx").name)
     if not re.search(r"\.(pfx|p12)$", safe_name, re.IGNORECASE):

@@ -1,16 +1,12 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version',
-};
+import { getCorsHeaders } from "../_shared/cors.ts";
 
 const ALLOWED_ROLES = ['admin', 'caixa', 'vendedor'];
 const MAX_AMOUNT = 1_000_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function jsonError(message: string, status: number) {
+function jsonError(message: string, status: number, corsHeaders: Record<string, string>) {
   return new Response(JSON.stringify({ success: false, error: message }), {
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -18,6 +14,10 @@ function jsonError(message: string, status: number) {
 }
 
 serve(async (req) => {
+  const corsHeaders = getCorsHeaders(
+    req,
+    'authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version',
+  );
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
@@ -25,7 +25,7 @@ serve(async (req) => {
   try {
     // --- Authentication ---
     const authHeader = req.headers.get('Authorization');
-    if (!authHeader) return jsonError('Unauthorized', 401);
+    if (!authHeader) return jsonError('Unauthorized', 401, corsHeaders);
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? Deno.env.get('SUPABASE_PUBLISHABLE_KEY')!;
@@ -35,7 +35,7 @@ serve(async (req) => {
       global: { headers: { Authorization: authHeader } },
     });
     const { data: { user } } = await callerClient.auth.getUser();
-    if (!user) return jsonError('Unauthorized', 401);
+    if (!user) return jsonError('Unauthorized', 401, corsHeaders);
 
     // Role check
     const adminClient = createClient(supabaseUrl, serviceKey);
@@ -44,7 +44,7 @@ serve(async (req) => {
       .select('role')
       .eq('user_id', user.id);
     if (roleErr || !(roleRows ?? []).some((r: { role: string }) => ALLOWED_ROLES.includes(r.role))) {
-      return jsonError('Forbidden', 403);
+      return jsonError('Forbidden', 403, corsHeaders);
     }
 
     const ACCESS_TOKEN = Deno.env.get('MERCADOPAGO_ACCESS_TOKEN');
@@ -57,18 +57,18 @@ serve(async (req) => {
 
     // --- Input validation ---
     if (!['pix', 'installments', 'card_payment'].includes(action)) {
-      return jsonError('Invalid action. Use: pix, installments, or card_payment', 400);
+      return jsonError('Invalid action. Use: pix, installments, or card_payment', 400, corsHeaders);
     }
     const amt = Number(amount);
     if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_AMOUNT) {
-      return jsonError('Invalid amount', 400);
+      return jsonError('Invalid amount', 400, corsHeaders);
     }
     if (payer_email && !EMAIL_RE.test(String(payer_email))) {
-      return jsonError('Invalid payer_email', 400);
+      return jsonError('Invalid payer_email', 400, corsHeaders);
     }
     const inst = installments == null ? 1 : Number(installments);
     if (!Number.isInteger(inst) || inst < 1 || inst > 12) {
-      return jsonError('Invalid installments', 400);
+      return jsonError('Invalid installments', 400, corsHeaders);
     }
     const desc = typeof description === 'string' ? description.slice(0, 200) : '';
 
@@ -93,8 +93,8 @@ serve(async (req) => {
 
       const paymentData = await payment.json();
       if (!payment.ok) {
-        console.error('MercadoPago Pix error:', JSON.stringify(paymentData));
-        throw new Error(`MercadoPago error [${payment.status}]: ${JSON.stringify(paymentData)}`);
+        console.error(JSON.stringify({ event: 'mercadopago_pix_error', status: payment.status, code: paymentData?.error ?? null }));
+        throw new Error('GATEWAY_ERROR');
       }
 
       const qrCode = paymentData.point_of_interaction?.transaction_data?.qr_code;
@@ -168,8 +168,8 @@ serve(async (req) => {
 
       const prefData = await preference.json();
       if (!preference.ok) {
-        console.error('MercadoPago preference error:', JSON.stringify(prefData));
-        throw new Error(`MercadoPago error [${preference.status}]: ${JSON.stringify(prefData)}`);
+        console.error(JSON.stringify({ event: 'mercadopago_preference_error', status: preference.status, code: prefData?.error ?? null }));
+        throw new Error('GATEWAY_ERROR');
       }
 
       return new Response(JSON.stringify({
@@ -185,9 +185,8 @@ serve(async (req) => {
     throw new Error('Invalid action. Use: pix, installments, or card_payment');
 
   } catch (error: unknown) {
-    console.error('Error:', error);
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    return new Response(JSON.stringify({ success: false, error: message }), {
+    console.error(JSON.stringify({ event: 'mercadopago_handler_error', type: error instanceof Error ? error.name : 'unknown' }));
+    return new Response(JSON.stringify({ success: false, error: 'Erro ao processar pagamento no gateway.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });

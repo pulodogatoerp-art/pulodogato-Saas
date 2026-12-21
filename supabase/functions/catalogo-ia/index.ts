@@ -2,24 +2,21 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import { Output, APICallError, NoObjectGeneratedError } from 'npm:ai@6';
 import { z } from 'npm:zod@3';
 import { createResponsesCall } from '../_shared/responses.ts';
+import { getCorsHeaders } from '../_shared/cors.ts';
 import { publicProductFields, selectCandidates, validateMatches, canSearchParts, type CatalogProduct } from '../_shared/catalog-matching.ts';
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-lovable-aig-run-id',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
 const schema = z.object({
   resumo: z.string(),
   perguntas: z.array(z.string()),
   pecas: z.array(z.object({ produto_id: z.string(), motivo: z.string(), evidencia: z.string(), verificacao: z.string() }).strict()),
 }).strict();
 const inputSchema = z.object({ veiculo: z.string().trim().min(2).max(150), ano: z.number().int().min(1900).max(new Date().getUTCFullYear() + 1), necessidade: z.string().trim().min(3).max(1000) }).strict();
-const json = (body: unknown, status = 200, runId?: string) => new Response(JSON.stringify(body), {
-  status, headers: { ...cors, 'Content-Type': 'application/json', ...(runId ? { 'X-Lovable-AIG-Run-ID': runId, 'Access-Control-Expose-Headers': 'X-Lovable-AIG-Run-ID' } : {}) },
-});
 
 Deno.serve(async req => {
+  const cors = getCorsHeaders(req, 'authorization, x-client-info, apikey, content-type, x-lovable-aig-run-id');
+  const json = (body: unknown, status = 200, runId?: string) => new Response(JSON.stringify(body), {
+    status, headers: { ...cors, 'Content-Type': 'application/json', ...(runId ? { 'X-Lovable-AIG-Run-ID': runId, 'Access-Control-Expose-Headers': 'X-Lovable-AIG-Run-ID' } : {}) },
+  });
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ error: 'Método não permitido.' }, 405);
   const url = Deno.env.get('SUPABASE_URL');

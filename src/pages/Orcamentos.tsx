@@ -269,23 +269,21 @@ function CupomFiscal({ orcamento, itens, empresa }: {
     if (!content) return;
     const w = window.open('', '_blank', 'width=320,height=600');
     if (!w) return;
-    const clone = content.cloneNode(true) as HTMLElement;
-    w.document.write(`
-      <html><head><title>Cupom</title>
-      <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: 'Courier New', monospace; font-size: 11px; padding: 8px; width: 280px; }
-        .center { text-align: center; }
-        .bold { font-weight: bold; }
-        .line { border-top: 1px dashed #333; margin: 6px 0; }
-        .row { display: flex; justify-content: space-between; }
-        .item-name { font-size: 10px; }
-        .total-row { font-size: 13px; font-weight: bold; }
-      </style></head><body></body></html>
-    `);
-    w.document.close();
-    w.document.body.appendChild(clone);
-    w.document.close();
+    w.document.title = 'Cupom';
+    const style = w.document.createElement('style');
+    style.textContent = `
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      body { font-family: 'Courier New', monospace; font-size: 11px; padding: 8px; width: 280px; }
+      .center { text-align: center; }
+      .bold { font-weight: bold; }
+      .line { border-top: 1px dashed #333; margin: 6px 0; }
+      .row { display: flex; justify-content: space-between; }
+      .item-name { font-size: 10px; }
+      .total-row { font-size: 13px; font-weight: bold; }
+    `;
+    w.document.head.replaceChildren(style);
+    w.document.body.replaceChildren(w.document.importNode(content, true));
+    w.focus();
     w.print();
   };
 

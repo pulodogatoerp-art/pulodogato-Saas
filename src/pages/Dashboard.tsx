@@ -114,8 +114,10 @@ export default function Dashboard() {
         <tbody>${body}</tbody>
         <tfoot><tr><td colspan="6" style="text-align:right">Total de itens críticos: ${produtosBaixos.length} — Total sugerido para compra</td><td style="text-align:right">${totalSugestao}</td></tr></tfoot>
       </table>
-      <script>window.onload=()=>window.print()</script></body></html>`);
+      </body></html>`);
     win.document.close();
+    win.focus();
+    win.print();
   };
 
   return (
