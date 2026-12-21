@@ -55,6 +55,7 @@ export interface ProdutoDB {
   pis_percentual: number;
   cofins_percentual: number;
   imagem_url?: string | null;
+  imagens?: string[] | null;
   localizacao?: string | null;
   lotes?: LoteDB[];
 }

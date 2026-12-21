@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { Search, Plus, Trash2, FileText, MessageCircle, ShoppingCart, User, UserCheck, Package, X, ChevronDown, Eye, ArrowLeft, Loader2, List, Edit2, CreditCard, QrCode, TrendingUp, Receipt, Truck, Car } from 'lucide-react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/use-toast';
@@ -24,6 +24,7 @@ import {
   calcularResumoOrcamento,
   calcularValoresItem,
   recuperarDescontoItemSalvo,
+  type TipoDescontoItem,
 } from '@/lib/desconto-item';
 import {
   fmt,
@@ -37,6 +38,7 @@ import {
   useLucroPorIds,
   useOrcamentos,
   useProdutos,
+  type ClienteDB,
   type ItemLocal,
   type ItemOrcamentoDB,
   type OrcamentoDB,
@@ -1791,62 +1793,62 @@ export default function Orcamentos() {
                       const calc = calcularValoresItem(item);
                       const tipoDesc: TipoDescontoItem = item.descontoTipo === 'valor' ? 'valor' : 'percent';
                       return (
-                      <tr key={item.produto.id} className="hover:bg-muted/20 transition-colors">
-                        <td className="py-3 pr-3">
-                          <p className="font-medium text-sm">{item.produto.nome}</p>
-                          <p className="text-xs text-muted-foreground">{item.produto.codigo_interno || item.produto.codigo_fabrica}{item.produto.marca ? ` · ${item.produto.marca}` : ''}</p>
-                        </td>
-                        <td className="py-3 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <button onClick={() => updateQty(item.produto.id, item.quantidade - 1)} className="h-6 w-6 rounded border text-xs hover:bg-muted transition-colors">−</button>
-                            <span className="w-8 text-center font-semibold">{item.quantidade}</span>
-                            <button onClick={() => updateQty(item.produto.id, item.quantidade + 1)} className="h-6 w-6 rounded border text-xs hover:bg-muted transition-colors">+</button>
-                          </div>
-                        </td>
-                        <td className="py-3 text-right text-muted-foreground">{fmt(item.preco_unitario)}</td>
-                        <td className="py-3 px-1">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => updateItemDescontoTipo(item.produto.id, tipoDesc === 'percent' ? 'valor' : 'percent')}
-                              title="Alternar entre desconto em % ou R$"
-                              aria-label={`Tipo de desconto para ${item.produto.nome}`}
-                              className="h-7 px-1.5 rounded border bg-muted/40 hover:bg-muted text-[11px] font-bold text-foreground shrink-0"
-                            >
-                              {tipoDesc === 'percent' ? '%' : 'R$'}
+                        <tr key={item.produto.id} className="hover:bg-muted/20 transition-colors">
+                          <td className="py-3 pr-3">
+                            <p className="font-medium text-sm">{item.produto.nome}</p>
+                            <p className="text-xs text-muted-foreground">{item.produto.codigo_interno || item.produto.codigo_fabrica}{item.produto.marca ? ` · ${item.produto.marca}` : ''}</p>
+                          </td>
+                          <td className="py-3 text-center">
+                            <div className="flex items-center justify-center gap-1">
+                              <button onClick={() => updateQty(item.produto.id, item.quantidade - 1)} className="h-6 w-6 rounded border text-xs hover:bg-muted transition-colors">−</button>
+                              <span className="w-8 text-center font-semibold">{item.quantidade}</span>
+                              <button onClick={() => updateQty(item.produto.id, item.quantidade + 1)} className="h-6 w-6 rounded border text-xs hover:bg-muted transition-colors">+</button>
+                            </div>
+                          </td>
+                          <td className="py-3 text-right text-muted-foreground">{fmt(item.preco_unitario)}</td>
+                          <td className="py-3 px-1">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => updateItemDescontoTipo(item.produto.id, tipoDesc === 'percent' ? 'valor' : 'percent')}
+                                title="Alternar entre desconto em % ou R$"
+                                aria-label={`Tipo de desconto para ${item.produto.nome}`}
+                                className="h-7 px-1.5 rounded border bg-muted/40 hover:bg-muted text-[11px] font-bold text-foreground shrink-0"
+                              >
+                                {tipoDesc === 'percent' ? '%' : 'R$'}
+                              </button>
+                              <input
+                                type="number"
+                                min={0}
+                                max={tipoDesc === 'percent' ? 100 : calc.bruto}
+                                step="0.01"
+                                value={item.descontoValor || ''}
+                                onChange={e => updateItemDescontoValor(item.produto.id, Number(e.target.value))}
+                                placeholder="0"
+                                aria-label={`Desconto individual de ${item.produto.nome}`}
+                                className="w-16 h-7 text-right rounded border px-1.5 text-xs bg-background focus:outline-none focus:ring-2 focus:ring-ring"
+                              />
+                            </div>
+                          </td>
+                          <td className="py-3 text-right font-semibold">
+                            {calc.descontoReais > 0 && (
+                              <span className="block text-[10px] text-muted-foreground line-through font-normal">
+                                {fmt(calc.bruto)}
+                              </span>
+                            )}
+                            <span>{fmt(calc.subtotalLiquido)}</span>
+                            {calc.descontoReais > 0 && (
+                              <span className="block text-[10px] text-emerald-600 font-medium">
+                                −{fmt(calc.descontoReais)} ({calc.descontoPct.toFixed(1)}%)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 pl-2">
+                            <button onClick={() => removeItem(item.produto.id)} className="p-1 rounded-md hover:bg-destructive/10 transition-colors text-muted-foreground hover:text-destructive">
+                              <Trash2 size={13} />
                             </button>
-                            <input
-                              type="number"
-                              min={0}
-                              max={tipoDesc === 'percent' ? 100 : calc.bruto}
-                              step="0.01"
-                              value={item.descontoValor || ''}
-                              onChange={e => updateItemDescontoValor(item.produto.id, Number(e.target.value))}
-                              placeholder="0"
-                              aria-label={`Desconto individual de ${item.produto.nome}`}
-                              className="w-16 h-7 text-right rounded border px-1.5 text-xs bg-background focus:outline-none focus:ring-2 focus:ring-ring"
-                            />
-                          </div>
-                        </td>
-                        <td className="py-3 text-right font-semibold">
-                          {calc.descontoReais > 0 && (
-                            <span className="block text-[10px] text-muted-foreground line-through font-normal">
-                              {fmt(calc.bruto)}
-                            </span>
-                          )}
-                          <span>{fmt(calc.subtotalLiquido)}</span>
-                          {calc.descontoReais > 0 && (
-                            <span className="block text-[10px] text-emerald-600 font-medium">
-                              −{fmt(calc.descontoReais)} ({calc.descontoPct.toFixed(1)}%)
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 pl-2">
-                          <button onClick={() => removeItem(item.produto.id)} className="p-1 rounded-md hover:bg-destructive/10 transition-colors text-muted-foreground hover:text-destructive">
-                            <Trash2 size={13} />
-                          </button>
-                        </td>
-                      </tr>
+                          </td>
+                        </tr>
                       );
                     })}
                   </tbody>
