@@ -973,9 +973,6 @@ export default function Orcamentos() {
     mutationFn: async () => {
       if (!selectedOrc || !itensDetail) throw new Error('Dados incompletos');
 
-      // 1. Get next venda number (sem colisão mesmo se registros antigos foram excluídos)
-      const numero = await gerarProximoNumeroSequencial('vendas', 'VDA');
-
       // Cliente definitivo para a venda (se alterado na hora de fechar)
       const cliFinalId = clienteFechamento?.id || selectedOrc.cliente_id;
       const validCliFinalId = (cliFinalId && cliFinalId !== '00000000-0000-0000-0000-000000000001') ? cliFinalId : null;
@@ -984,22 +981,7 @@ export default function Orcamentos() {
       const cliFinalCpf = rawCpf.replace(/\D/g, '') === '00000000000' ? '' : rawCpf;
       const cliFinalTel = clienteFechamento?.telefone || selectedOrc.cliente_telefone || '';
 
-      // 2. Create venda - usa apenas colunas padrão da tabela vendas no Supabase
-      const { data: venda, error: vendaErr } = await supabase.from('vendas').insert({
-        orcamento_id: selectedOrc.id,
-        numero,
-        cliente_id: validCliFinalId,
-        cliente_nome: cliFinalNome,
-        total: selectedOrc.total,
-        forma_pagamento: formaPagamento,
-        frete_transportadora: selectedOrc.frete_transportadora || '',
-        frete_valor: selectedOrc.frete_valor || 0,
-        created_by: user?.id,
-      } as any).select('id').single();
-
-      if (vendaErr) throw vendaErr;
-
-      // Se o cliente foi substituído no fechamento, atualiza também o orçamento de forma segura
+      let obsAtualizada: string | null = null;
       if (clienteFechamento) {
         let metaExistente: any = {};
         try {
@@ -1008,64 +990,37 @@ export default function Orcamentos() {
           }
         } catch { }
 
-        const obsAtualizada = JSON.stringify({
+        obsAtualizada = JSON.stringify({
           ...metaExistente,
           __meta: true,
           cliente_cpf_cnpj: clienteFechamento.cpf_cnpj || '',
           cliente_telefone: clienteFechamento.telefone || '',
         });
-
-        await supabase.from('orcamentos').update({
-          cliente_id: (clienteFechamento.id && clienteFechamento.id !== '00000000-0000-0000-0000-000000000001') ? clienteFechamento.id : null,
-          cliente_nome: clienteFechamento.nome,
-          observacoes: obsAtualizada,
-        } as any).eq('id', selectedOrc.id);
       }
 
-      // 3. Copy items to itens_venda
-      const rows = itensDetail.map(i => ({
-        venda_id: venda.id,
-        produto_id: i.produto_id,
-        produto_nome: i.produto_nome,
-        produto_codigo: i.produto_codigo,
-        produto_codigo_fabrica: (i as any).produto_codigo_fabrica ?? '',
-        produto_codigo_interno: (i as any).produto_codigo_interno ?? '',
-        produto_marca: i.produto_marca ?? '',
-        quantidade: i.quantidade,
-        preco_unitario: i.preco_unitario,
-        subtotal: i.subtotal,
-      }));
+      // Finaliza venda + copia itens + baixa estoque e lotes FIFO + fecha orçamento em UMA única transação ACID no Postgres
+      const { data: rpcRows, error: rpcErr } = await (supabase as any).rpc('finalizar_orcamento_venda', {
+        p_orcamento_id: selectedOrc.id,
+        p_forma_pagamento: formaPagamento,
+        p_cliente_id: validCliFinalId,
+        p_cliente_nome: clienteFechamento ? cliFinalNome : null,
+        p_observacoes: obsAtualizada,
+        p_permitir_estoque_negativo: false,
+      });
+      if (rpcErr) throw rpcErr;
 
-      const { error: itemErr } = await supabase.from('itens_venda').insert(rows);
-      if (itemErr) throw itemErr;
-
-      // 4. Update estoque atomically for each product
-      const falhasEstoque: string[] = [];
-      for (const item of itensDetail) {
-        if (!item.produto_id) continue;
-        const { error: stockErr } = await (supabase as any).rpc('decrement_stock', {
-          pid: item.produto_id,
-          qty: item.quantidade,
-        });
-        if (stockErr) {
-          falhasEstoque.push(item.produto_nome || item.produto_codigo || item.produto_id);
-        }
+      const res = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+      if (!res?.venda_id || !res?.numero) {
+        throw new Error('Resposta inválida ao finalizar venda.');
       }
-
-      // 5. Update orcamento status
-      const { error: statusErr } = await supabase
-        .from('orcamentos')
-        .update({ status: 'finalizado' })
-        .eq('id', selectedOrc.id);
-      if (statusErr) throw statusErr;
 
       return {
-        vendaId: venda.id,
-        numero,
+        vendaId: res.venda_id,
+        numero: res.numero,
         cliFinalNome,
         cliFinalCpf,
         cliFinalTel,
-        falhasEstoque,
+        falhasEstoque: [] as string[],
       };
     },
     onSuccess: async (dadosVenda: { vendaId: string; numero: string; cliFinalNome: string; cliFinalCpf: string; cliFinalTel: string; falhasEstoque: string[] }) => {
@@ -1073,6 +1028,7 @@ export default function Orcamentos() {
       queryClient.invalidateQueries({ queryKey: ['vendas'] });
       queryClient.invalidateQueries({ queryKey: ['produtos-search'] });
       queryClient.invalidateQueries({ queryKey: ['produtos'] });
+      queryClient.invalidateQueries({ queryKey: ['lotes'] });
       setShowFinalizarModal(false);
 
       if (dadosVenda.falhasEstoque.length > 0) {

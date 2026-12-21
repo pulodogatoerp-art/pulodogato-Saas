@@ -176,6 +176,10 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+DECLARE
+  v_restante INTEGER;
+  v_abater INTEGER;
+  v_lote RECORD;
 BEGIN
   IF (SELECT auth.uid()) IS NULL THEN
     RAISE EXCEPTION 'Autenticacao obrigatoria';
@@ -183,6 +187,24 @@ BEGIN
   IF qty IS NULL OR qty <= 0 THEN
     RAISE EXCEPTION 'Quantidade invalida';
   END IF;
+
+  PERFORM 1 FROM public.produtos WHERE id = pid FOR UPDATE;
+
+  v_restante := qty;
+  FOR v_lote IN
+    SELECT id, quantidade
+    FROM public.lotes
+    WHERE produto_id = pid AND quantidade > 0
+    ORDER BY data_entrada ASC, created_at ASC, id ASC
+    FOR UPDATE
+  LOOP
+    EXIT WHEN v_restante <= 0;
+    v_abater := LEAST(v_lote.quantidade, v_restante);
+    UPDATE public.lotes
+    SET quantidade = quantidade - v_abater
+    WHERE id = v_lote.id;
+    v_restante := v_restante - v_abater;
+  END LOOP;
 
   UPDATE public.produtos
   SET estoque_total = GREATEST(0, estoque_total - qty),
@@ -192,7 +214,179 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.decrement_stock(UUID, INTEGER) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.decrement_stock(UUID, INTEGER) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.decrement_stock(UUID, INTEGER) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.finalizar_orcamento_venda(
+  p_orcamento_id UUID,
+  p_forma_pagamento TEXT,
+  p_cliente_id UUID DEFAULT NULL,
+  p_cliente_nome TEXT DEFAULT NULL,
+  p_observacoes TEXT DEFAULT NULL,
+  p_permitir_estoque_negativo BOOLEAN DEFAULT false
+)
+RETURNS TABLE (venda_id UUID, numero TEXT)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid UUID;
+  v_orc public.orcamentos%ROWTYPE;
+  v_item RECORD;
+  v_lote RECORD;
+  v_next_num INTEGER;
+  v_numero TEXT;
+  v_venda_id UUID;
+  v_cli_id UUID;
+  v_cli_nome TEXT;
+  v_estoque_atual INTEGER;
+  v_prod_nome TEXT;
+  v_restante INTEGER;
+  v_abater INTEGER;
+  v_item_count INTEGER;
+BEGIN
+  v_uid := (SELECT auth.uid());
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Autenticacao obrigatoria.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.user_roles
+    WHERE user_id = v_uid AND role IN ('admin', 'vendedor', 'caixa')
+  ) THEN
+    RAISE EXCEPTION 'Sem permissao para finalizar vendas.';
+  END IF;
+
+  SELECT * INTO v_orc
+  FROM public.orcamentos
+  WHERE id = p_orcamento_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Orcamento nao encontrado.';
+  END IF;
+
+  IF v_orc.status = 'finalizado' THEN
+    RAISE EXCEPTION 'Este orcamento ja foi finalizado.';
+  END IF;
+
+  SELECT count(*)::int INTO v_item_count
+  FROM public.itens_orcamento
+  WHERE orcamento_id = p_orcamento_id;
+
+  IF v_item_count = 0 THEN
+    RAISE EXCEPTION 'Orcamento sem itens para finalizar.';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('public.vendas.numero'));
+
+  SELECT COALESCE(MAX(substring(v.numero FROM '(\d+)$')::int), 0) + 1
+  INTO v_next_num
+  FROM public.vendas v
+  WHERE v.numero ~ '^VDA-\d+$';
+
+  v_numero := 'VDA-' || lpad(v_next_num::text, 4, '0');
+
+  v_cli_id := COALESCE(p_cliente_id, v_orc.cliente_id);
+  IF v_cli_id = '00000000-0000-0000-0000-000000000001'::uuid THEN
+    v_cli_id := NULL;
+  END IF;
+  v_cli_nome := COALESCE(NULLIF(trim(p_cliente_nome), ''), NULLIF(trim(v_orc.cliente_nome), ''), 'Consumidor Final (Balcao)');
+
+  IF p_cliente_nome IS NOT NULL OR p_observacoes IS NOT NULL THEN
+    UPDATE public.orcamentos
+    SET cliente_id = v_cli_id,
+        cliente_nome = v_cli_nome,
+        observacoes = COALESCE(p_observacoes, observacoes),
+        status = 'finalizado',
+        updated_at = now()
+    WHERE id = p_orcamento_id;
+  ELSE
+    UPDATE public.orcamentos
+    SET status = 'finalizado',
+        updated_at = now()
+    WHERE id = p_orcamento_id;
+  END IF;
+
+  INSERT INTO public.vendas (
+    orcamento_id, numero, cliente_id, cliente_nome, total,
+    forma_pagamento, frete_transportadora, frete_valor, created_by
+  )
+  VALUES (
+    p_orcamento_id,
+    v_numero,
+    v_cli_id,
+    v_cli_nome,
+    v_orc.total,
+    COALESCE(NULLIF(trim(p_forma_pagamento), ''), 'Dinheiro'),
+    COALESCE(v_orc.frete_transportadora, ''),
+    COALESCE(v_orc.frete_valor, 0),
+    v_uid
+  )
+  RETURNING id INTO v_venda_id;
+
+  INSERT INTO public.itens_venda (
+    venda_id, produto_id, produto_nome, produto_codigo,
+    produto_codigo_fabrica, produto_codigo_interno, produto_marca,
+    quantidade, preco_unitario, subtotal
+  )
+  SELECT
+    v_venda_id, io.produto_id, io.produto_nome, io.produto_codigo,
+    COALESCE(io.produto_codigo_fabrica, ''), COALESCE(io.produto_codigo_interno, ''), COALESCE(io.produto_marca, ''),
+    io.quantidade, io.preco_unitario, io.subtotal
+  FROM public.itens_orcamento io
+  WHERE io.orcamento_id = p_orcamento_id
+  ORDER BY io.id;
+
+  FOR v_item IN
+    SELECT io.produto_id, SUM(io.quantidade)::int AS total_qty, MIN(io.produto_nome) AS produto_nome
+    FROM public.itens_orcamento io
+    WHERE io.orcamento_id = p_orcamento_id AND io.produto_id IS NOT NULL AND io.quantidade > 0
+    GROUP BY io.produto_id
+    ORDER BY io.produto_id
+  LOOP
+    SELECT p.estoque_total, p.nome
+    INTO v_estoque_atual, v_prod_nome
+    FROM public.produtos p
+    WHERE p.id = v_item.produto_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Produto nao encontrado: %', v_item.produto_nome;
+    END IF;
+
+    IF NOT p_permitir_estoque_negativo AND v_estoque_atual < v_item.total_qty THEN
+      RAISE EXCEPTION 'Estoque insuficiente para % (disponivel: %, solicitado: %).', v_prod_nome, v_estoque_atual, v_item.total_qty;
+    END IF;
+
+    v_restante := v_item.total_qty;
+    FOR v_lote IN
+      SELECT l.id, l.quantidade
+      FROM public.lotes l
+      WHERE l.produto_id = v_item.produto_id AND l.quantidade > 0
+      ORDER BY l.data_entrada ASC, l.created_at ASC, l.id ASC
+      FOR UPDATE
+    LOOP
+      EXIT WHEN v_restante <= 0;
+      v_abater := LEAST(v_lote.quantidade, v_restante);
+      UPDATE public.lotes
+      SET quantidade = quantidade - v_abater
+      WHERE id = v_lote.id;
+      v_restante := v_restante - v_abater;
+    END LOOP;
+
+    UPDATE public.produtos
+    SET estoque_total = GREATEST(0, estoque_total - v_item.total_qty),
+        updated_at = now()
+    WHERE id = v_item.produto_id;
+  END LOOP;
+
+  RETURN QUERY SELECT v_venda_id, v_numero;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.finalizar_orcamento_venda(UUID, TEXT, UUID, TEXT, TEXT, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.finalizar_orcamento_venda(UUID, TEXT, UUID, TEXT, TEXT, BOOLEAN) TO authenticated, service_role;
 
 -- 7. NFE_IMPORTADAS
 CREATE TABLE IF NOT EXISTS public.nfe_importadas (
