@@ -14,6 +14,19 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+if ! swapon --show | grep -q '/swapfile'; then
+  echo "==> 0/5 Configurando swap persistente de 2G para estabilidade da VM..."
+  if [[ ! -f /swapfile ]]; then
+    fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+    chmod 600 /swapfile
+    mkswap /swapfile
+  fi
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  echo 'vm.swappiness=10' > /etc/sysctl.d/99-pulodogato-swap.conf
+  sysctl -p /etc/sysctl.d/99-pulodogato-swap.conf >/dev/null 2>&1 || true
+fi
+
 echo "==> 1/5 Instalando Docker e dependencias..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
