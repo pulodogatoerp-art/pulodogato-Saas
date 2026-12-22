@@ -2,12 +2,12 @@ import React, { useMemo } from 'react';
 import { X, Car, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
-  ANOS_PADRAO,
   EMPTY_VEHICLE_FILTER,
-  MODELOS_PADRAO,
-  MOTORES_PADRAO,
+  getAnosForVeiculo,
   getMontadorasList,
+  getMotoresForVeiculoAno,
   getVeiculosForMontadora,
+  getVersoesForVeiculoAnoMotor,
   hasActiveVehicleFilter,
   type ArFiltro,
   type CambioFiltro,
@@ -18,6 +18,7 @@ import {
 interface FiltroVeiculoPecasProps {
   value: VehicleFilterState;
   onChange: (next: VehicleFilterState) => void;
+  tipoVeiculo?: string;
   compact?: boolean;
   className?: string;
 }
@@ -57,21 +58,91 @@ function ToggleChip({ label, checked, onClick }: ToggleChipProps) {
 export default function FiltroVeiculoPecas({
   value,
   onChange,
+  tipoVeiculo,
   compact = false,
   className,
 }: FiltroVeiculoPecasProps) {
-  const montadoras = useMemo(() => getMontadorasList(), []);
-  const veiculos = useMemo(() => getVeiculosForMontadora(value.montadora), [value.montadora]);
+  const marcas = useMemo(() => getMontadorasList(tipoVeiculo), [tipoVeiculo]);
+  const modelos = useMemo(
+    () => getVeiculosForMontadora(value.montadora, tipoVeiculo),
+    [value.montadora, tipoVeiculo],
+  );
+  const anos = useMemo(
+    () => getAnosForVeiculo(value.montadora, value.veiculo, tipoVeiculo),
+    [value.montadora, value.veiculo, tipoVeiculo],
+  );
+  const motores = useMemo(
+    () => getMotoresForVeiculoAno(value.montadora, value.veiculo, value.ano, tipoVeiculo),
+    [value.montadora, value.veiculo, value.ano, tipoVeiculo],
+  );
+  const versoes = useMemo(
+    () =>
+      getVersoesForVeiculoAnoMotor(
+        value.montadora,
+        value.veiculo,
+        value.ano,
+        value.motor,
+        tipoVeiculo,
+      ),
+    [value.montadora, value.veiculo, value.ano, value.motor, tipoVeiculo],
+  );
+
   const isActive = hasActiveVehicleFilter(value);
 
-  const handleMontadoraChange = (montadora: string) => {
-    const nextVeiculos = getVeiculosForMontadora(montadora);
-    const keepVeiculo = value.veiculo && nextVeiculos.includes(value.veiculo) ? value.veiculo : '';
+  const handleMarcaChange = (montadora: string) => {
     onChange({
       ...value,
       montadora,
-      veiculo: keepVeiculo,
+      veiculo: '',
+      ano: '',
+      motor: '',
+      modelo: '',
     });
+  };
+
+  const handleModeloChange = (veiculo: string) => {
+    onChange({
+      ...value,
+      veiculo,
+      ano: '',
+      motor: '',
+      modelo: '',
+    });
+  };
+
+  const handleAnoChange = (ano: string) => {
+    const nextMotores = getMotoresForVeiculoAno(value.montadora, value.veiculo, ano, tipoVeiculo);
+    const keepMotor = value.motor && nextMotores.includes(value.motor) ? value.motor : '';
+    const nextVersoes = keepMotor
+      ? getVersoesForVeiculoAnoMotor(value.montadora, value.veiculo, ano, keepMotor, tipoVeiculo)
+      : [];
+    const keepVersao = value.modelo && nextVersoes.includes(value.modelo) ? value.modelo : '';
+    onChange({
+      ...value,
+      ano,
+      motor: keepMotor,
+      modelo: keepVersao,
+    });
+  };
+
+  const handleMotorChange = (motor: string) => {
+    const nextVersoes = getVersoesForVeiculoAnoMotor(
+      value.montadora,
+      value.veiculo,
+      value.ano,
+      motor,
+      tipoVeiculo,
+    );
+    const keepVersao = value.modelo && nextVersoes.includes(value.modelo) ? value.modelo : '';
+    onChange({
+      ...value,
+      motor,
+      modelo: keepVersao,
+    });
+  };
+
+  const handleVersaoChange = (modelo: string) => {
+    onChange({ ...value, modelo });
   };
 
   const toggleCambio = (target: Exclude<CambioFiltro, ''>) => {
@@ -86,8 +157,11 @@ export default function FiltroVeiculoPecas({
     onChange({ ...value, tracao: value.tracao === target ? '' : target });
   };
 
-  const selectClass =
-    'w-full rounded-lg border bg-background px-2.5 py-2 text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all cursor-pointer';
+  const baseSelectClass =
+    'w-full rounded-lg border bg-background px-2.5 py-2 text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-muted/40';
+
+  const getSelectClass = (filled: boolean) =>
+    cn(baseSelectClass, filled && 'border-primary/50');
 
   const labelClass = 'block text-[11px] font-medium text-muted-foreground mb-1';
 
@@ -99,18 +173,18 @@ export default function FiltroVeiculoPecas({
         className,
       )}
     >
-      {/* Linha 1: Montadora > Veículo > Ano > Motor > Modelo */}
+      {/* Linha 1: Marca > Modelo > Ano > Motor > Versão (cascata estrita) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
         <div>
-          <label className={labelClass}>Montadora</label>
+          <label className={labelClass}>Marca</label>
           <select
-            aria-label="Montadora"
+            aria-label="Marca"
             value={value.montadora}
-            onChange={(e) => handleMontadoraChange(e.target.value)}
-            className={selectClass}
+            onChange={(e) => handleMarcaChange(e.target.value)}
+            className={getSelectClass(Boolean(value.montadora))}
           >
-            <option value="">Selecione</option>
-            {montadoras.map((m) => (
+            <option value="">Selecione a marca</option>
+            {marcas.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
@@ -119,15 +193,16 @@ export default function FiltroVeiculoPecas({
         </div>
 
         <div>
-          <label className={labelClass}>Veículo</label>
+          <label className={labelClass}>Modelo</label>
           <select
-            aria-label="Veículo"
+            aria-label="Modelo"
             value={value.veiculo}
-            onChange={(e) => onChange({ ...value, veiculo: e.target.value })}
-            className={selectClass}
+            disabled={!value.montadora}
+            onChange={(e) => handleModeloChange(e.target.value)}
+            className={getSelectClass(Boolean(value.veiculo))}
           >
-            <option value="">Selecione</option>
-            {veiculos.map((v) => (
+            <option value="">{value.montadora ? 'Todos os modelos' : 'Selecione a marca'}</option>
+            {modelos.map((v) => (
               <option key={v} value={v}>
                 {v}
               </option>
@@ -140,11 +215,12 @@ export default function FiltroVeiculoPecas({
           <select
             aria-label="Ano"
             value={value.ano}
-            onChange={(e) => onChange({ ...value, ano: e.target.value })}
-            className={selectClass}
+            disabled={!value.veiculo}
+            onChange={(e) => handleAnoChange(e.target.value)}
+            className={getSelectClass(Boolean(value.ano))}
           >
-            <option value="">Selecione</option>
-            {ANOS_PADRAO.map((a) => (
+            <option value="">{value.veiculo ? 'Todos os anos' : 'Selecione o modelo'}</option>
+            {anos.map((a) => (
               <option key={a} value={a}>
                 {a}
               </option>
@@ -157,11 +233,12 @@ export default function FiltroVeiculoPecas({
           <select
             aria-label="Motor"
             value={value.motor}
-            onChange={(e) => onChange({ ...value, motor: e.target.value })}
-            className={selectClass}
+            disabled={!value.ano}
+            onChange={(e) => handleMotorChange(e.target.value)}
+            className={getSelectClass(Boolean(value.motor))}
           >
-            <option value="">Selecione</option>
-            {MOTORES_PADRAO.map((m) => (
+            <option value="">{value.ano ? 'Todos os motores' : 'Selecione o ano'}</option>
+            {motores.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
@@ -170,17 +247,18 @@ export default function FiltroVeiculoPecas({
         </div>
 
         <div className="col-span-2 sm:col-span-1">
-          <label className={labelClass}>Modelo</label>
+          <label className={labelClass}>Versão</label>
           <select
-            aria-label="Modelo"
+            aria-label="Versão"
             value={value.modelo}
-            onChange={(e) => onChange({ ...value, modelo: e.target.value })}
-            className={selectClass}
+            disabled={!value.motor}
+            onChange={(e) => handleVersaoChange(e.target.value)}
+            className={getSelectClass(Boolean(value.modelo))}
           >
-            <option value="">Selecione</option>
-            {MODELOS_PADRAO.map((mod) => (
-              <option key={mod} value={mod}>
-                {mod}
+            <option value="">{value.motor ? 'Todas as versões' : 'Selecione o motor'}</option>
+            {versoes.map((ver) => (
+              <option key={ver} value={ver}>
+                {ver}
               </option>
             ))}
           </select>

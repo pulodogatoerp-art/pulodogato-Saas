@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import {
-  buildVehicleSearchTokens,
+  buildVehicleSearchTokenGroups,
   hasActiveVehicleFilter,
   matchesVehicleFilter,
   type VehicleFilterState,
@@ -60,17 +60,37 @@ export function useProdutos(search: string, vehicleFilter: VehicleFilterState) {
         .split(/\s+/)
         .map(t => t.trim())
         .filter(t => t.length > 0);
-      const vehicleTokens = buildVehicleSearchTokens(vehicleFilter);
-      const tokens = [...searchTokens, ...vehicleTokens].slice(0, 5);
+      const vehicleTokenGroups = buildVehicleSearchTokenGroups(vehicleFilter);
+      const tokenGroups = [
+        ...searchTokens.map(t => [t]),
+        ...vehicleTokenGroups,
+      ].slice(0, 5);
+      const searchableCols = [
+        'nome',
+        'codigo',
+        'codigo_fabrica',
+        'codigo_interno',
+        'aplicacao',
+        'marca',
+        'categoria',
+        'tipo_veiculo',
+      ];
 
       let q = supabase
         .from('produtos')
         .select('id, codigo, codigo_fabrica, codigo_interno, nome, marca, aplicacao, categoria, tipo_veiculo, preco_venda, estoque_total');
-      for (const t of tokens) {
-        const esc = t.replace(/[%,]/g, ' ');
-        q = q.or(
-          `nome.ilike.%${esc}%,codigo.ilike.%${esc}%,codigo_fabrica.ilike.%${esc}%,codigo_interno.ilike.%${esc}%,aplicacao.ilike.%${esc}%,marca.ilike.%${esc}%,categoria.ilike.%${esc}%,tipo_veiculo.ilike.%${esc}%`
-        );
+      for (const group of tokenGroups) {
+        const clauses: string[] = [];
+        for (const raw of group) {
+          const esc = raw.replace(/[%,()]/g, ' ').trim();
+          if (!esc) continue;
+          for (const col of searchableCols) {
+            clauses.push(`${col}.ilike.%${esc}%`);
+          }
+        }
+        if (clauses.length > 0) {
+          q = q.or(clauses.join(','));
+        }
       }
       const { data, error } = await q.limit(vehicleActive ? 100 : 8);
       if (error) throw error;

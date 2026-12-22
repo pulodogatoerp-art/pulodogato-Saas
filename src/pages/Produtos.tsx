@@ -17,6 +17,7 @@ import {
   EMPTY_VEHICLE_FILTER,
   hasActiveVehicleFilter,
   matchesVehicleFilter,
+  sanitizeVehicleFilterForSegment,
   type VehicleFilterState,
 } from '@/lib/vehicle-catalog';
 import { useCadastroModal } from '@/contexts/CadastroModalContext';
@@ -522,12 +523,22 @@ export default function Produtos() {
           )}
         </div>
 
-        <FiltroVeiculoPecas value={vehicleFilter} onChange={setVehicleFilter} />
+        <FiltroVeiculoPecas
+          value={vehicleFilter}
+          onChange={setVehicleFilter}
+          tipoVeiculo={tipoVeic !== 'Todos' ? tipoVeic : undefined}
+        />
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
           <select
             value={tipoVeic}
-            onChange={e => setTipoVeic(e.target.value)}
+            onChange={e => {
+              const nextTipo = e.target.value;
+              setTipoVeic(nextTipo);
+              setVehicleFilter(prev =>
+                sanitizeVehicleFilterForSegment(prev, nextTipo !== 'Todos' ? nextTipo : undefined),
+              );
+            }}
             className="rounded-lg border bg-background px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-primary"
           >
             <option value="Todos">Tipo de Veículo (Todos)</option>

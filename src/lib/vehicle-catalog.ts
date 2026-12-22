@@ -1,12 +1,33 @@
+import {
+  BRAND_ALIASES,
+  VEHICLE_CATALOG,
+  type SegmentoVeiculo,
+  type VehicleConfigSpec,
+  type VehicleModelSpec,
+} from './vehicle-catalog-data';
+
+export {
+  BRAND_ALIASES,
+  VEHICLE_CATALOG,
+  type SegmentoVeiculo,
+  type VehicleConfigSpec,
+  type VehicleModelSpec,
+};
+
 export type CambioFiltro = '' | 'automatico' | 'manual';
 export type ArFiltro = '' | 'com_ar' | 'sem_ar';
 export type TracaoFiltro = '' | '4x4' | '4x2';
 
 export interface VehicleFilterState {
+  /** Marca / Montadora */
   montadora: string;
+  /** Modelo do veículo */
   veiculo: string;
+  /** Ano de produção */
   ano: string;
+  /** Motor aplicado no ano */
   motor: string;
+  /** Versão aplicada no ano e motor */
   modelo: string;
   cambio: CambioFiltro;
   ar: ArFiltro;
@@ -24,93 +45,14 @@ export const EMPTY_VEHICLE_FILTER: VehicleFilterState = {
   tracao: '',
 };
 
-export const MONTADORAS_VEICULOS: Record<string, string[]> = {
-  Chevrolet: [
-    'Onix', 'Onix Plus', 'Prisma', 'Celta', 'Corsa', 'Classic', 'Cruze',
-    'Tracker', 'Spin', 'Montana', 'S10', 'Cobalt', 'Astra', 'Vectra',
-    'Meriva', 'Zafira', 'Trailblazer', 'Equinox', 'Captiva', 'Blazer',
-  ],
-  Fiat: [
-    'Uno', 'Palio', 'Siena', 'Grand Siena', 'Strada', 'Toro', 'Mobi',
-    'Argo', 'Cronos', 'Pulse', 'Fastback', 'Fiorino', 'Ducato', 'Punto',
-    'Linea', 'Idea', 'Doblo', 'Weekend', 'Bravo', 'Stilo', 'Titano',
-  ],
-  Ford: [
-    'Ka', 'Ka Sedan', 'Fiesta', 'New Fiesta', 'EcoSport', 'Focus',
-    'Ranger', 'Fusion', 'Territory', 'Maverick', 'Bronco Sport', 'Transit',
-    'Courier', 'Edge', 'F-250', 'F-1000',
-  ],
-  Honda: [
-    'Civic', 'City', 'Fit', 'HR-V', 'WR-V', 'CR-V', 'ZR-V', 'Accord',
-  ],
-  Hyundai: [
-    'HB20', 'HB20S', 'HB20X', 'Creta', 'Tucson', 'ix35', 'Santa Fe',
-    'Azera', 'Elantra', 'i30', 'HR',
-  ],
-  Jeep: [
-    'Renegade', 'Compass', 'Commander', 'Wrangler', 'Grand Cherokee',
-  ],
-  Mitsubishi: [
-    'L200 Triton', 'L200', 'Pajero', 'Pajero Sport', 'Outlander', 'ASX', 'Eclipse Cross',
-  ],
-  Nissan: [
-    'Kicks', 'Versa', 'March', 'Sentra', 'Frontier', 'Tiida', 'Livina',
-  ],
-  Peugeot: [
-    '208', '2008', '3008', '206', '207', '307', '308', 'Partner', 'Boxer',
-  ],
-  Renault: [
-    'Kwid', 'Sandero', 'Logan', 'Duster', 'Oroch', 'Captur', 'Kardian',
-    'Master', 'Kangoo', 'Clio', 'Megane', 'Fluence',
-  ],
-  Toyota: [
-    'Corolla', 'Corolla Cross', 'Hilux', 'SW4', 'Yaris', 'Etios', 'RAV4',
-  ],
-  Volkswagen: [
-    'Gol', 'Voyage', 'Saveiro', 'Polo', 'Virtus', 'Fox', 'CrossFox',
-    'SpaceFox', 'Up!', 'T-Cross', 'Nivus', 'Taos', 'Amarok', 'Jetta',
-    'Golf', 'Parati', 'Santana', 'Kombi', 'Tiguan', 'Delivery',
-  ],
-  Citroen: [
-    'C3', 'C4 Cactus', 'C4 Lounge', 'Aircross', 'Berlingo', 'Jumpy', 'Jumper',
-  ],
-  Kia: [
-    'Sportage', 'Cerato', 'Soul', 'Picanto', 'Sorento', 'Bongo',
-  ],
-  Iveco: [
-    'Daily', 'Tector', 'Stralis', 'Hi-Way',
-  ],
-  'Mercedes-Benz': [
-    'Sprinter', 'Accelo', 'Atego', 'Axor', 'Actros', 'Classe A', 'Classe C',
-  ],
-  Scania: [
-    'R440', 'R450', 'R500', 'P310', 'G420', 'S500',
-  ],
-  Volvo: [
-    'FH 460', 'FH 540', 'VM 270', 'XC60', 'XC40',
-  ],
-};
+const VALID_SEGMENTOS: SegmentoVeiculo[] = ['Carro', 'Moto', 'Pesado', 'Agrícola'];
 
-export const MOTORES_PADRAO: string[] = [
-  '1.0', '1.0 Turbo', '1.0 TSI', '1.2', '1.3', '1.3 Turbo', '1.4', '1.4 TSI',
-  '1.5', '1.6', '1.6 16V', '1.8', '2.0', '2.0 Turbo', '2.0 TDI', '2.2',
-  '2.3', '2.4', '2.5', '2.7', '2.8', '3.0', '3.2', '4.0', 'Flex', 'Diesel',
-];
-
-export const MODELOS_PADRAO: string[] = [
-  'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8',
-  'Base', 'LS', 'LT', 'LTZ', 'Premier', 'RS', 'Activ',
-  'Attractive', 'Essence', 'Way', 'Trekking', 'Drive', 'Volcano', 'Ranch', 'Ultra',
-  'SE', 'SEL', 'Titanium', 'XLS', 'XLT', 'Limited', 'Storm',
-  'EX', 'EXL', 'LX', 'Touring', 'Comfort', 'Comfortline', 'Highline', 'Trendline',
-  'Sense', 'Advance', 'Exclusive', 'SR', 'SRV', 'SRX', 'XEi', 'Altis', 'GLi',
-  'Longitude', 'Sport', 'Trailhawk', 'Zen', 'Intense', 'Iconic',
-];
-
-export const ANOS_PADRAO: string[] = Array.from(
-  { length: new Date().getFullYear() + 2 - 1990 },
-  (_, idx) => String(new Date().getFullYear() + 1 - idx),
-);
+function normalizeSegmento(segmento?: string): SegmentoVeiculo | undefined {
+  if (!segmento) return undefined;
+  return VALID_SEGMENTOS.includes(segmento as SegmentoVeiculo)
+    ? (segmento as SegmentoVeiculo)
+    : undefined;
+}
 
 function normalizeText(value: string | null | undefined): string {
   return (value || '')
@@ -118,6 +60,219 @@ function normalizeText(value: string | null | undefined): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesTermWithBoundary(corpus: string, rawTerm: string): boolean {
+  const term = normalizeText(rawTerm);
+  if (!term) return false;
+
+  const variants = new Set<string>([term]);
+  if (term.includes('-')) {
+    variants.add(term.replace(/-/g, ''));
+  }
+
+  for (const v of variants) {
+    if (!v) continue;
+    if (v.length <= 3) {
+      // Avoid matching short terms inside words (e.g. "ka" in "kardian") or hyphenated codes (e.g. "hr" in "hr-v")
+      const re = new RegExp(`(^|[^a-z0-9])${escapeRegExp(v)}(?=$|[^a-z0-9-])`);
+      if (re.test(corpus)) return true;
+    } else if (corpus.includes(v)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function findSpecsForMarca(montadora: string, segmento?: string): VehicleModelSpec[] {
+  const seg = normalizeSegmento(segmento);
+  const marcaNorm = normalizeText(montadora);
+  return VEHICLE_CATALOG.filter(
+    (item) => normalizeText(item.marca) === marcaNorm && (!seg || item.segmento === seg),
+  );
+}
+
+function findSpecsForModel(
+  montadora: string,
+  veiculo: string,
+  segmento?: string,
+): VehicleModelSpec[] {
+  if (!montadora || !veiculo) return [];
+  const veicNorm = normalizeText(veiculo);
+  return findSpecsForMarca(montadora, segmento).filter(
+    (item) => normalizeText(item.modelo) === veicNorm,
+  );
+}
+
+function findModelAliases(montadora: string, veiculo: string): string[] {
+  const veicNorm = normalizeText(veiculo);
+  const marcaNorm = normalizeText(montadora);
+  const specs = VEHICLE_CATALOG.filter(
+    (item) =>
+      normalizeText(item.modelo) === veicNorm &&
+      (!marcaNorm || normalizeText(item.marca) === marcaNorm),
+  );
+
+  const terms = new Set<string>([veiculo]);
+  if (veiculo.includes('-')) {
+    terms.add(veiculo.replace(/-/g, ''));
+  }
+  for (const spec of specs) {
+    terms.add(spec.modelo);
+    for (const alias of spec.aliases || []) {
+      terms.add(alias);
+    }
+  }
+  return Array.from(terms).filter(Boolean);
+}
+
+function getBrandAliases(montadora: string): string[] {
+  const norm = normalizeText(montadora);
+  return BRAND_ALIASES[norm] || [norm];
+}
+
+export function getMontadorasList(segmento?: string): string[] {
+  const seg = normalizeSegmento(segmento);
+  const marcas = new Set<string>();
+  for (const item of VEHICLE_CATALOG) {
+    if (!seg || item.segmento === seg) {
+      marcas.add(item.marca);
+    }
+  }
+  return Array.from(marcas).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
+export function getVeiculosForMontadora(montadora: string, segmento?: string): string[] {
+  if (!montadora) return [];
+  const modelos = new Set<string>();
+  for (const item of findSpecsForMarca(montadora, segmento)) {
+    modelos.add(item.modelo);
+  }
+  return Array.from(modelos).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
+export function getAnosForVeiculo(
+  montadora: string,
+  veiculo: string,
+  segmento?: string,
+): string[] {
+  if (!montadora || !veiculo) return [];
+  const anos = new Set<number>();
+  for (const spec of findSpecsForModel(montadora, veiculo, segmento)) {
+    for (const cfg of spec.configs) {
+      const start = Math.min(cfg.anoInicio, cfg.anoFim);
+      const end = Math.max(cfg.anoInicio, cfg.anoFim);
+      for (let y = start; y <= end; y++) {
+        anos.add(y);
+      }
+    }
+  }
+  return Array.from(anos)
+    .sort((a, b) => b - a)
+    .map(String);
+}
+
+export function getMotoresForVeiculoAno(
+  montadora: string,
+  veiculo: string,
+  ano: string,
+  segmento?: string,
+): string[] {
+  if (!montadora || !veiculo || !ano) return [];
+  const target = parseInt(ano, 10);
+  if (!Number.isFinite(target)) return [];
+
+  const motores = new Set<string>();
+  for (const spec of findSpecsForModel(montadora, veiculo, segmento)) {
+    for (const cfg of spec.configs) {
+      if (target >= cfg.anoInicio && target <= cfg.anoFim) {
+        motores.add(cfg.motor);
+      }
+    }
+  }
+  return Array.from(motores).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+}
+
+export function getVersoesForVeiculoAnoMotor(
+  montadora: string,
+  veiculo: string,
+  ano: string,
+  motor: string,
+  segmento?: string,
+): string[] {
+  if (!montadora || !veiculo || !ano || !motor) return [];
+  const target = parseInt(ano, 10);
+  if (!Number.isFinite(target)) return [];
+  const motorNorm = normalizeText(motor);
+
+  const versoes = new Set<string>();
+  for (const spec of findSpecsForModel(montadora, veiculo, segmento)) {
+    for (const cfg of spec.configs) {
+      if (
+        target >= cfg.anoInicio &&
+        target <= cfg.anoFim &&
+        normalizeText(cfg.motor) === motorNorm
+      ) {
+        for (const v of cfg.versoes) versoes.add(v);
+      }
+    }
+  }
+  return Array.from(versoes).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+}
+
+export function sanitizeVehicleFilterForSegment(
+  filter: VehicleFilterState,
+  segmento?: string,
+): VehicleFilterState {
+  const seg = normalizeSegmento(segmento);
+  if (!filter.montadora) {
+    return {
+      ...filter,
+      veiculo: '',
+      ano: '',
+      motor: '',
+      modelo: '',
+    };
+  }
+
+  const marcasValidas = getMontadorasList(seg);
+  if (!marcasValidas.includes(filter.montadora)) {
+    return {
+      ...filter,
+      montadora: '',
+      veiculo: '',
+      ano: '',
+      motor: '',
+      modelo: '',
+    };
+  }
+
+  const modelosValidos = getVeiculosForMontadora(filter.montadora, seg);
+  const veiculo = filter.veiculo && modelosValidos.includes(filter.veiculo) ? filter.veiculo : '';
+  if (!veiculo) {
+    return { ...filter, veiculo: '', ano: '', motor: '', modelo: '' };
+  }
+
+  const anosValidos = getAnosForVeiculo(filter.montadora, veiculo, seg);
+  const ano = filter.ano && anosValidos.includes(filter.ano) ? filter.ano : '';
+  if (!ano) {
+    return { ...filter, veiculo, ano: '', motor: '', modelo: '' };
+  }
+
+  const motoresValidos = getMotoresForVeiculoAno(filter.montadora, veiculo, ano, seg);
+  const motor = filter.motor && motoresValidos.includes(filter.motor) ? filter.motor : '';
+  if (!motor) {
+    return { ...filter, veiculo, ano, motor: '', modelo: '' };
+  }
+
+  const versoesValidas = getVersoesForVeiculoAnoMotor(filter.montadora, veiculo, ano, motor, seg);
+  const modelo = filter.modelo && versoesValidas.includes(filter.modelo) ? filter.modelo : '';
+  return { ...filter, veiculo, ano, motor, modelo };
 }
 
 export function hasActiveVehicleFilter(filter: VehicleFilterState): boolean {
@@ -149,8 +304,8 @@ function matchesYear(text: string, anoStr: string): boolean {
     if (target >= Math.min(start, end) && target <= Math.max(start, end)) return true;
   }
 
-  // Open-ended ranges like 2018->, 2018 em diante, 2018+
-  const open4 = text.matchAll(/\b((?:19|20)\d{2})\s*(?:\+|em diante|->)/g);
+  // Open-ended 4-digit ranges like 2018->, 2018 em diante, 2018+, 2021/
+  const open4 = text.matchAll(/\b((?:19|20)\d{2})\s*(?:\+|em diante|->|\/(?!\d))/g);
   for (const m of open4) {
     const start = parseInt(m[1], 10);
     if (target >= start) return true;
@@ -166,10 +321,74 @@ function matchesYear(text: string, anoStr: string): boolean {
     if (target >= Math.min(full1, full2) && target <= Math.max(full1, full2)) return true;
   }
 
+  // Open-ended 2-digit slash range like "VERSA/KICKS 17/"
+  const open2 = text.matchAll(/(?:^|[\s/])(\d{2})\/(?!\d)/g);
+  for (const m of open2) {
+    const y = parseInt(m[1], 10);
+    const full = y >= 80 ? 1900 + y : 2000 + y;
+    if (target >= full) return true;
+  }
+
   // Common Brazil shorthand like "18/18" or "/18"
   if (new RegExp(`(?:^|\\s|/)${shortTarget}(?:\\s|/|$)`).test(text)) return true;
 
   return false;
+}
+
+const TURBO_MARKERS = ['turbo', 'tsi', 't200', 't270', 'tgdi', 'tce', 'ecoboost'];
+
+function extractMotorMainToken(motorNorm: string): string | null {
+  const dec = motorNorm.match(/\b(\d+\.\d+)\b/);
+  if (dec) return dec[1];
+  const moto = motorNorm.match(/\b(\d{3})\b/);
+  if (moto) return moto[1];
+  if (motorNorm.includes('eletrico')) return 'eletrico';
+  const code = motorNorm.match(/\b(om\s*\d{3}|dc\d{2}|d13[ck]?|d8k|mwm|cummins|man\s*d\d{2}|paccar|powertech|perkins|agco|fpt|cursor\s*\d+)\b/);
+  if (code) return code[1];
+  return null;
+}
+
+function matchesMotor(corpus: string, rawMotor: string): boolean {
+  const corpusDot = corpus.replace(/(\d),(\d)/g, '$1.$2');
+  const motorNorm = normalizeText(rawMotor).replace(/(\d),(\d)/g, '$1.$2');
+  if (!motorNorm) return true;
+
+  if (corpusDot.includes(motorNorm)) return true;
+
+  const mainToken = extractMotorMainToken(motorNorm);
+  if (mainToken) {
+    const reMain = new RegExp(`(?:^|[^0-9])${escapeRegExp(mainToken)}(?=$|[^0-9])`);
+    if (!reMain.test(corpusDot)) return false;
+  } else if (!matchesTermWithBoundary(corpusDot, motorNorm)) {
+    return false;
+  }
+
+  const motorHasTurbo = TURBO_MARKERS.some((t) => motorNorm.includes(t));
+  if (motorHasTurbo) {
+    const hasTurboInCorpus =
+      TURBO_MARKERS.some((t) => corpusDot.includes(t)) ||
+      Boolean(mainToken && /^\d+\.\d+$/.test(mainToken) && new RegExp(`(?:^|[^0-9])${escapeRegExp(mainToken)}\\s*t\\b`).test(corpusDot));
+    if (!hasTurboInCorpus) return false;
+  }
+
+  const motorDiesel = motorNorm.includes('diesel');
+  const motorFlexOuGas = motorNorm.includes('flex') || motorNorm.includes('gasolina');
+  const corpusDiesel = corpusDot.includes('diesel');
+  const corpusFlexOuGas = corpusDot.includes('flex') || corpusDot.includes('gasolina');
+
+  if (motorDiesel && corpusFlexOuGas && !corpusDiesel) return false;
+  if (motorFlexOuGas && corpusDiesel && !corpusFlexOuGas) return false;
+
+  const valveMatch = motorNorm.match(/\b(8v|12v|16v|20v|24v)\b/);
+  if (valveMatch) {
+    const wantedValve = valveMatch[1];
+    const corpusValves = Array.from(corpusDot.matchAll(/\b(8v|12v|16v|20v|24v)\b/g)).map((m) => m[1]);
+    if (corpusValves.length > 0 && !corpusValves.includes(wantedValve)) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 const CAMBIO_AUTOMATICO_TERMS = ['automatico', 'automatica', 'aut.', 'cvt', 'dsg', 'tiptronic', 'powershift', 'at6', 'at8'];
@@ -200,29 +419,43 @@ export function matchesVehicleFilter(produto: ProdutoSearchable, filter: Vehicle
       .join(' '),
   );
 
-  if (filter.montadora) {
-    const mont = normalizeText(filter.montadora);
-    const aliases = mont === 'volkswagen' ? ['volkswagen', 'vw'] : mont === 'chevrolet' ? ['chevrolet', 'gm'] : [mont];
-    if (!aliases.some((a) => corpus.includes(a))) return false;
-  }
-
   if (filter.veiculo) {
-    const veic = normalizeText(filter.veiculo);
-    if (!corpus.includes(veic)) return false;
+    const aliases = findModelAliases(filter.montadora, filter.veiculo);
+    if (!aliases.some((alias) => matchesTermWithBoundary(corpus, alias))) {
+      return false;
+    }
+  } else if (filter.montadora) {
+    const brandAliases = getBrandAliases(filter.montadora);
+    const brandMatches = brandAliases.some((a) => matchesTermWithBoundary(corpus, a));
+    if (!brandMatches) {
+      const modelCandidates = new Set<string>();
+      for (const spec of findSpecsForMarca(filter.montadora)) {
+        if (normalizeText(spec.modelo).length >= 4) {
+          modelCandidates.add(spec.modelo);
+        }
+        for (const alias of spec.aliases || []) {
+          if (normalizeText(alias).length >= 4) {
+            modelCandidates.add(alias);
+          }
+        }
+      }
+      const anyModelMatches = Array.from(modelCandidates).some((m) =>
+        matchesTermWithBoundary(corpus, m),
+      );
+      if (!anyModelMatches) return false;
+    }
   }
 
   if (filter.ano && !matchesYear(corpus, filter.ano)) {
     return false;
   }
 
-  if (filter.motor) {
-    const mot = normalizeText(filter.motor);
-    if (!corpus.includes(mot)) return false;
+  if (filter.motor && !matchesMotor(corpus, filter.motor)) {
+    return false;
   }
 
-  if (filter.modelo) {
-    const mod = normalizeText(filter.modelo);
-    if (!corpus.includes(mod)) return false;
+  if (filter.modelo && !matchesTermWithBoundary(corpus, filter.modelo)) {
+    return false;
   }
 
   if (filter.cambio === 'automatico' && !matchesAnyTerm(corpus, CAMBIO_AUTOMATICO_TERMS)) {
@@ -249,31 +482,42 @@ export function matchesVehicleFilter(produto: ProdutoSearchable, filter: Vehicle
   return true;
 }
 
+export function buildVehicleSearchTokenGroups(filter: VehicleFilterState): string[][] {
+  const groups: string[][] = [];
+
+  if (filter.veiculo) {
+    const aliases = findModelAliases(filter.montadora, filter.veiculo);
+    if (aliases.length > 0) groups.push(aliases);
+  } else if (filter.montadora) {
+    const brandAliases = getBrandAliases(filter.montadora);
+    const terms = new Set<string>([filter.montadora, ...brandAliases]);
+    groups.push(Array.from(terms).filter(Boolean));
+  }
+
+  if (filter.motor) {
+    const motorNorm = normalizeText(filter.motor).replace(/(\d),(\d)/g, '$1.$2');
+    const mainToken = extractMotorMainToken(motorNorm);
+    const token = mainToken || filter.motor.split(' ')[0];
+    if (token) groups.push([token]);
+  }
+
+  if (filter.modelo) {
+    const terms = [filter.modelo];
+    if (filter.modelo.includes('-')) terms.push(filter.modelo.replace(/-/g, ''));
+    groups.push(terms);
+  }
+
+  if (filter.tracao) groups.push([filter.tracao]);
+  if (filter.cambio === 'automatico') groups.push(['automatico', 'cvt', 'dsg']);
+  if (filter.cambio === 'manual') groups.push(['manual']);
+
+  return groups;
+}
+
 export function buildVehicleSearchTokens(filter: VehicleFilterState): string[] {
-  const tokens: string[] = [];
-  if (filter.veiculo) tokens.push(filter.veiculo);
-  else if (filter.montadora) tokens.push(filter.montadora);
-  if (filter.motor) tokens.push(filter.motor.split(' ')[0]);
-  if (filter.modelo) tokens.push(filter.modelo);
-  if (filter.tracao) tokens.push(filter.tracao);
-  if (filter.cambio === 'automatico') tokens.push('automatico');
-  if (filter.cambio === 'manual') tokens.push('manual');
-  return tokens;
-}
-
-export function getMontadorasList(): string[] {
-  return Object.keys(MONTADORAS_VEICULOS).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-}
-
-export function getVeiculosForMontadora(montadora: string): string[] {
-  if (montadora && MONTADORAS_VEICULOS[montadora]) {
-    return [...MONTADORAS_VEICULOS[montadora]].sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }
-  const all = new Set<string>();
-  for (const list of Object.values(MONTADORAS_VEICULOS)) {
-    for (const v of list) all.add(v);
-  }
-  return Array.from(all).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  return buildVehicleSearchTokenGroups(filter)
+    .map((group) => group[0])
+    .filter(Boolean);
 }
 
 export interface GrupoCaracteristicas {
