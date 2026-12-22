@@ -11,10 +11,16 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import BoletoClienteModal from '@/components/BoletoClienteModal';
+import DespesasCompraFields, {
+  createEmptyDespesasCompraDraft,
+  despesasDraftToInputs,
+  type DespesasCompraDraft,
+} from '@/features/financeiro/DespesasCompraFields';
 import {
   CATEGORIAS_COMPRA,
   CATEGORIAS_CONSUMO,
   DEFAULT_CONFIG_FINANCEIRA,
+  FILTRO_DESPESAS_COMPRA,
   GATEWAY_LABELS,
   addDaysIsoDate,
   calcularStatusEfetivo,
@@ -22,9 +28,12 @@ import {
   carregarBoletosClientes,
   carregarConfiguracaoFinanceira,
   carregarContasPagar,
+  filtrarContasPagar,
   gerarBoletoParaCliente,
+  gerarDespesasAcessoriaCompra,
   gerarParcelasContaPagar,
   mapearFormaPagamentoParaTaxa,
+  resumirContasPagar,
   salvarBoletosClientes,
   salvarConfiguracaoFinanceira,
   salvarContasPagar,
@@ -32,6 +41,7 @@ import {
   type BoletoCliente,
   type ConfiguracaoFinanceira,
   type ContaPagarBoleto,
+  type FiltroStatusContaPagar,
   type GatewayPagamento,
   type StatusBoleto,
   type TipoNotaFinanceira,
@@ -161,7 +171,8 @@ export default function Financeiro() {
 
   // Estado Contas a Pagar
   const [filtroTipoPagar, setFiltroTipoPagar] = useState<'todos' | TipoNotaFinanceira>('todos');
-  const [filtroStatusPagar, setFiltroStatusPagar] = useState<'todos' | StatusBoleto>('todos');
+  const [filtroCategoriaPagar, setFiltroCategoriaPagar] = useState<string>('todas');
+  const [filtroStatusPagar, setFiltroStatusPagar] = useState<FiltroStatusContaPagar>('todos');
   const [buscaPagar, setBuscaPagar] = useState('');
   const [showFormPagar, setShowFormPagar] = useState(false);
   const [formPagar, setFormPagar] = useState({
@@ -175,7 +186,13 @@ export default function Financeiro() {
     primeiroVencimento: addDaysIsoDate(hoje, 30),
     intervaloDias: '30',
     linha_digitavel: '',
+    statusInicial: 'pendente' as 'pendente' | 'pago',
+    dataPagamento: hoje,
   });
+  const [parcelasPagasManual, setParcelasPagasManual] = useState<number[] | null>(null);
+  const [despesasCompra, setDespesasCompra] = useState<DespesasCompraDraft>(() =>
+    createEmptyDespesasCompraDraft(hoje),
+  );
   const [dataPagamentoCustom, setDataPagamentoCustom] = useState<Record<string, string>>({});
 
   // Estado Boletos Clientes
@@ -255,8 +272,26 @@ export default function Financeiro() {
       primeiroVencimento: formPagar.primeiroVencimento,
       intervaloDias: Number(formPagar.intervaloDias) || 30,
       linha_digitavel: formPagar.linha_digitavel,
+      statusInicial: formPagar.statusInicial,
+      dataPagamento: formPagar.dataPagamento,
+      parcelasPagas: parcelasPagasManual ?? undefined,
     });
-  }, [formPagar]);
+  }, [formPagar, parcelasPagasManual]);
+
+  const toggleParcelaPagaManual = (parcelaNumero: number) => {
+    const qtd = Math.max(1, Math.min(24, Math.round(Number(formPagar.parcelas) || 1)));
+    const base =
+      parcelasPagasManual ??
+      (formPagar.statusInicial === 'pago' ? Array.from({ length: qtd }, (_, idx) => idx + 1) : []);
+    const next = base.includes(parcelaNumero)
+      ? base.filter((n) => n !== parcelaNumero)
+      : [...base, parcelaNumero].sort((a, b) => a - b);
+    setParcelasPagasManual(next);
+  };
+
+  const temParcelaPagaManual =
+    (parcelasPagasManual !== null && parcelasPagasManual.length > 0) ||
+    (parcelasPagasManual === null && formPagar.statusInicial === 'pago');
 
   const handleLancarContaPagar = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -278,12 +313,28 @@ export default function Financeiro() {
       primeiroVencimento: formPagar.primeiroVencimento,
       intervaloDias: Number(formPagar.intervaloDias) || 30,
       linha_digitavel: formPagar.linha_digitavel,
+      statusInicial: formPagar.statusInicial,
+      dataPagamento: formPagar.dataPagamento,
+      parcelasPagas: parcelasPagasManual ?? undefined,
     });
 
-    await salvarContasMutation.mutateAsync([...novas, ...contasPagar]);
+    const novasDespesas =
+      formPagar.tipo === 'compra'
+        ? gerarDespesasAcessoriaCompra({
+            fornecedor: formPagar.fornecedor,
+            numero_nota: formPagar.numero_nota,
+            despesas: despesasDraftToInputs(despesasCompra, parseNum),
+          })
+        : [];
+
+    const todosNovos = [...novas, ...novasDespesas];
+    const qtdPagos = todosNovos.filter((item) => item.status === 'pago').length;
+    const qtdEmAberto = todosNovos.length - qtdPagos;
+
+    await salvarContasMutation.mutateAsync([...todosNovos, ...contasPagar]);
     toast({
-      title: `${novas.length} boleto(s) lançado(s)!`,
-      description: `${formPagar.tipo === 'compra' ? 'Nota de Compra' : 'Conta de Consumo'} · ${fmt(valorNum)}`,
+      title: `${todosNovos.length} lançamento(s) salvo(s)!`,
+      description: `${formPagar.tipo === 'compra' ? 'Nota de Compra' : 'Conta de Consumo'} · ${qtdPagos} pago(s), ${qtdEmAberto} em aberto${novasDespesas.length > 0 ? ` (${novasDespesas.length} despesa(s) acessória(s))` : ''}`,
     });
     setFormPagar({
       tipo: formPagar.tipo,
@@ -296,7 +347,11 @@ export default function Financeiro() {
       primeiroVencimento: addDaysIsoDate(hoje, 30),
       intervaloDias: '30',
       linha_digitavel: '',
+      statusInicial: 'pendente',
+      dataPagamento: hoje,
     });
+    setParcelasPagasManual(null);
+    setDespesasCompra(createEmptyDespesasCompraDraft(hoje));
     setShowFormPagar(false);
   };
 
@@ -426,20 +481,25 @@ export default function Financeiro() {
 
   // KPIs & filtros
   const contasFiltradas = useMemo(() => {
-    const q = buscaPagar.trim().toLowerCase();
-    return contasPagar
-      .map((c) => ({ ...c, status: calcularStatusEfetivo(c.status, c.data_vencimento, hoje) }))
-      .filter((c) => {
-        if (filtroTipoPagar !== 'todos' && c.tipo !== filtroTipoPagar) return false;
-        if (filtroStatusPagar !== 'todos' && c.status !== filtroStatusPagar) return false;
-        if (q) {
-          const alvo = `${c.fornecedor} ${c.descricao} ${c.numero_nota} ${c.categoria}`.toLowerCase();
-          if (!alvo.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => a.data_vencimento.localeCompare(b.data_vencimento));
-  }, [contasPagar, filtroTipoPagar, filtroStatusPagar, buscaPagar, hoje]);
+    return filtrarContasPagar(
+      contasPagar,
+      {
+        tipo: filtroTipoPagar,
+        categoria: filtroCategoriaPagar,
+        status: filtroStatusPagar,
+        busca: buscaPagar,
+      },
+      hoje,
+    );
+  }, [contasPagar, filtroTipoPagar, filtroCategoriaPagar, filtroStatusPagar, buscaPagar, hoje]);
+
+  const resumoFiltrado = useMemo(() => resumirContasPagar(contasFiltradas, hoje), [contasFiltradas, hoje]);
+
+  const temFiltroPagarAtivo =
+    filtroTipoPagar !== 'todos' ||
+    filtroCategoriaPagar !== 'todas' ||
+    filtroStatusPagar !== 'todos' ||
+    buscaPagar.trim() !== '';
 
   const boletosFiltrados = useMemo(() => {
     const q = buscaBoleto.trim().toLowerCase();
@@ -681,8 +741,9 @@ export default function Financeiro() {
                     />
                   </div>
                   <select
+                    aria-label="Filtrar por tipo"
                     value={filtroTipoPagar}
-                    onChange={(e) => setFiltroTipoPagar(e.target.value as any)}
+                    onChange={(e) => setFiltroTipoPagar(e.target.value as 'todos' | TipoNotaFinanceira)}
                     className="rounded-lg border bg-background px-2.5 py-1.5 text-xs font-medium"
                   >
                     <option value="todos">Tipo: Todos</option>
@@ -690,15 +751,54 @@ export default function Financeiro() {
                     <option value="consumo">Notas de Consumo</option>
                   </select>
                   <select
+                    aria-label="Filtrar por categoria"
+                    value={filtroCategoriaPagar}
+                    onChange={(e) => setFiltroCategoriaPagar(e.target.value)}
+                    className="rounded-lg border bg-background px-2.5 py-1.5 text-xs font-medium max-w-[260px]"
+                  >
+                    <option value="todas">Categoria: Todas</option>
+                    <option value={FILTRO_DESPESAS_COMPRA}>Despesas da Compra (Frete / Custas / Outras)</option>
+                    <optgroup label="Compra">
+                      {CATEGORIAS_COMPRA.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Consumo">
+                      {CATEGORIAS_CONSUMO.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <select
+                    aria-label="Filtrar por status"
                     value={filtroStatusPagar}
-                    onChange={(e) => setFiltroStatusPagar(e.target.value as any)}
+                    onChange={(e) => setFiltroStatusPagar(e.target.value as FiltroStatusContaPagar)}
                     className="rounded-lg border bg-background px-2.5 py-1.5 text-xs font-medium"
                   >
                     <option value="todos">Status: Todos</option>
+                    <option value="em_aberto">Não pagos (Em aberto)</option>
                     <option value="pendente">A vencer</option>
                     <option value="vencido">Vencidos</option>
                     <option value="pago">Pagos</option>
                   </select>
+                  {temFiltroPagarAtivo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFiltroTipoPagar('todos');
+                        setFiltroCategoriaPagar('todas');
+                        setFiltroStatusPagar('todos');
+                        setBuscaPagar('');
+                      }}
+                      className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted"
+                    >
+                      Limpar filtros
+                    </button>
+                  )}
                 </div>
 
                 {isAdmin && (
@@ -850,20 +950,95 @@ export default function Financeiro() {
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1 border-t border-border/60">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                        Situação inicial da nota / parcelas
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormPagar((prev) => ({ ...prev, statusInicial: 'pendente' }));
+                            setParcelasPagasManual(null);
+                          }}
+                          className={cn(
+                            'rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors',
+                            formPagar.statusInicial === 'pendente' && parcelasPagasManual === null
+                              ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          Não pago (Em aberto)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormPagar((prev) => ({ ...prev, statusInicial: 'pago' }));
+                            setParcelasPagasManual(null);
+                          }}
+                          className={cn(
+                            'rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors',
+                            formPagar.statusInicial === 'pago' && parcelasPagasManual === null
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          Já pago
+                        </button>
+                      </div>
+                    </div>
+
+                    {temParcelaPagaManual && (
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                          Data do pagamento
+                        </label>
+                        <input
+                          type="date"
+                          value={formPagar.dataPagamento}
+                          onChange={(e) => setFormPagar((prev) => ({ ...prev, dataPagamento: e.target.value }))}
+                          className={inputClass}
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   {previewParcelas.length > 0 && (
                     <div className="rounded-lg border bg-muted/30 p-3 space-y-1.5">
                       <p className="text-[11px] font-bold uppercase text-muted-foreground">
-                        Prévia dos {previewParcelas.length} boleto(s) que serão gerados:
+                        Prévia dos {previewParcelas.length} boleto(s) — clique para marcar Pago / Não pago:
                       </p>
                       <div className="flex flex-wrap gap-2">
-                        {previewParcelas.map((p) => (
-                          <span key={p.parcela_numero} className="px-2.5 py-1 rounded-md border bg-background text-xs">
-                            {p.parcela_numero}/{p.parcela_total} · {fmtDate(p.data_vencimento)} ·{' '}
-                            <strong>{fmt(p.valor)}</strong>
-                          </span>
-                        ))}
+                        {previewParcelas.map((p) => {
+                          const paga = p.status === 'pago';
+                          return (
+                            <button
+                              key={p.parcela_numero}
+                              type="button"
+                              onClick={() => toggleParcelaPagaManual(p.parcela_numero)}
+                              className={cn(
+                                'px-2.5 py-1 rounded-md border text-xs transition-colors',
+                                paga
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                                  : 'bg-background border-border text-foreground hover:border-amber-500/50',
+                              )}
+                              title="Clique para alternar entre Pago e Não pago"
+                            >
+                              {p.parcela_numero}/{p.parcela_total} · {fmtDate(p.data_vencimento)} ·{' '}
+                              <strong>{fmt(p.valor)}</strong> ·{' '}
+                              <span className={paga ? 'font-bold text-emerald-700 dark:text-emerald-400' : 'font-semibold text-amber-700 dark:text-amber-400'}>
+                                {paga ? 'Pago' : 'Não pago'}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
+                  )}
+
+                  {formPagar.tipo === 'compra' && (
+                    <DespesasCompraFields value={despesasCompra} onChange={setDespesasCompra} />
                   )}
 
                   <div className="flex justify-end gap-2">
@@ -881,10 +1056,29 @@ export default function Financeiro() {
                       style={{ background: 'hsl(var(--primary))' }}
                     >
                       {salvarContasMutation.isPending ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                      Salvar Boletos no Contas a Pagar
+                      Salvar Lançamentos no Financeiro
                     </button>
                   </div>
                 </form>
+              )}
+
+              {/* Faixa de resumo filtrado */}
+              {contasPagar.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-xl border bg-muted/20 px-4 py-2.5 text-xs">
+                  <span className="font-semibold text-muted-foreground">
+                    Exibindo <strong className="text-foreground">{resumoFiltrado.qtdTotal}</strong> lançamento(s)
+                  </span>
+                  <span>
+                    Total filtrado: <strong>{fmt(resumoFiltrado.total)}</strong>
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    Pago: <strong>{fmt(resumoFiltrado.pago)}</strong> ({resumoFiltrado.qtdPago})
+                  </span>
+                  <span className={resumoFiltrado.vencidoQtd > 0 ? 'text-destructive' : 'text-amber-700 dark:text-amber-400'}>
+                    Não pago: <strong>{fmt(resumoFiltrado.emAberto)}</strong> ({resumoFiltrado.qtdEmAberto})
+                    {resumoFiltrado.vencidoQtd > 0 ? ` · ${resumoFiltrado.vencidoQtd} vencido(s)` : ''}
+                  </span>
+                </div>
               )}
 
               {/* Tabela de Boletos a Pagar */}

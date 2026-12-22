@@ -28,11 +28,18 @@ import {
   addDaysIsoDate,
   carregarContasPagar,
   extrairDuplicatasXmlNFe,
+  gerarDespesasAcessoriaCompra,
   gerarParcelasContaPagar,
   salvarContasPagar,
   todayIsoDate,
   type ContaPagarBoleto,
+  type DespesaCompraItemInput,
 } from '@/services/financeiroService';
+import DespesasCompraFields, {
+  createEmptyDespesasCompraDraft,
+  despesasDraftToInputs,
+  type DespesasCompraDraft,
+} from '@/features/financeiro/DespesasCompraFields';
 import {
   decodificarChaveAcesso,
   formatarChave44,
@@ -108,6 +115,12 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const [qtdBoletosNfe, setQtdBoletosNfe] = useState(1);
   const [primeiroVencimentoNfe, setPrimeiroVencimentoNfe] = useState(() => addDaysIsoDate(todayIsoDate(), 30));
   const [duplicatasXml, setDuplicatasXml] = useState<Array<{ numero: string; vencimento: string; valor: number }>>([]);
+  const [statusInicialNfe, setStatusInicialNfe] = useState<'pendente' | 'pago'>('pendente');
+  const [dataPagamentoNfe, setDataPagamentoNfe] = useState(() => todayIsoDate());
+  const [parcelasPagasNfe, setParcelasPagasNfe] = useState<number[] | null>(null);
+  const [despesasCompraNfe, setDespesasCompraNfe] = useState<DespesasCompraDraft>(() =>
+    createEmptyDespesasCompraDraft(todayIsoDate()),
+  );
 
   // Estados do Histórico de Notas e Grade de Custos
   const [filtroHistorico, setFiltroHistorico] = useState('');
@@ -257,6 +270,11 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       setQtdBoletosNfe(1);
       setPrimeiroVencimentoNfe(addDaysIsoDate(todayIsoDate(), 30));
     }
+    const hoje = todayIsoDate();
+    setStatusInicialNfe('pendente');
+    setDataPagamentoNfe(hoje);
+    setParcelasPagasNfe(null);
+    setDespesasCompraNfe(createEmptyDespesasCompraDraft(hoje));
     setStatus('preview');
     return data;
   };
@@ -684,6 +702,10 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     qtdBoletosCustom?: number;
     primeiroVencimentoCustom?: string;
     lancarBoletos: boolean;
+    statusInicialBoletos?: 'pendente' | 'pago';
+    dataPagamentoBoletos?: string;
+    parcelasPagasBoletos?: number[];
+    despesasCompra?: DespesaCompraItemInput[];
     markupConfig: number;
     userId?: string;
     forcarReprocessamento?: boolean;
@@ -902,26 +924,32 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
         const usarDupsXml = dups.length > 0 && dups.length === qtdParcelas;
 
         const novosBoletos: ContaPagarBoleto[] = usarDupsXml
-          ? dups.map((dup, idx) => ({
-            id:
-              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                ? crypto.randomUUID()
-                : `nfe-dup-${Date.now()}-${idx}`,
-            tipo: 'compra',
-            categoria: 'Mercadoria / Estoque',
-            fornecedor: data.emitenteNome || 'Fornecedor NF-e',
-            numero_nota: data.numero || '',
-            nfe_chave: data.chaveAcesso,
-            descricao: `NF-e Compra Nº ${data.numero} (Dup ${dup.numero})`,
-            parcela_numero: idx + 1,
-            parcela_total: dups.length,
-            valor: dup.valor,
-            data_vencimento: dup.vencimento,
-            data_pagamento: null,
-            status: dup.vencimento < todayIsoDate() ? 'vencido' : 'pendente',
-            linha_digitavel: '',
-            created_at: new Date().toISOString(),
-          }))
+          ? dups.map((dup, idx) => {
+            const parcelaNumero = idx + 1;
+            const estaPaga = opcoes.parcelasPagasBoletos
+              ? opcoes.parcelasPagasBoletos.includes(parcelaNumero)
+              : opcoes.statusInicialBoletos === 'pago';
+            return {
+              id:
+                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                  ? crypto.randomUUID()
+                  : `nfe-dup-${Date.now()}-${idx}`,
+              tipo: 'compra',
+              categoria: 'Mercadoria / Estoque',
+              fornecedor: data.emitenteNome || 'Fornecedor NF-e',
+              numero_nota: data.numero || '',
+              nfe_chave: data.chaveAcesso,
+              descricao: `NF-e Compra Nº ${data.numero} (Dup ${dup.numero})`,
+              parcela_numero: parcelaNumero,
+              parcela_total: dups.length,
+              valor: dup.valor,
+              data_vencimento: dup.vencimento,
+              data_pagamento: estaPaga ? (opcoes.dataPagamentoBoletos || todayIsoDate()) : null,
+              status: estaPaga ? 'pago' : dup.vencimento < todayIsoDate() ? 'vencido' : 'pendente',
+              linha_digitavel: '',
+              created_at: new Date().toISOString(),
+            };
+          })
           : gerarParcelasContaPagar({
             tipo: 'compra',
             categoria: 'Mercadoria / Estoque',
@@ -932,13 +960,23 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
             valorTotal: data.valorTotal,
             parcelas: qtdParcelas,
             primeiroVencimento: primeiroVenc,
+            statusInicial: opcoes.statusInicialBoletos,
+            dataPagamento: opcoes.dataPagamentoBoletos,
+            parcelasPagas: opcoes.parcelasPagasBoletos,
           });
+
+        const despesasGeradas = gerarDespesasAcessoriaCompra({
+          fornecedor: data.emitenteNome || 'Fornecedor NF-e',
+          numero_nota: data.numero || '',
+          nfe_chave: data.chaveAcesso,
+          despesas: opcoes.despesasCompra || [],
+        });
 
         const existentes = await carregarContasPagar();
         const semMesmaChave = data.chaveAcesso
           ? existentes.filter((c) => c.nfe_chave !== data.chaveAcesso)
           : existentes;
-        await salvarContasPagar([...novosBoletos, ...semMesmaChave]);
+        await salvarContasPagar([...novosBoletos, ...despesasGeradas, ...semMesmaChave]);
       } catch (finErr) {
         console.warn('Falha não bloqueante ao lançar boletos no financeiro:', finErr);
       }
@@ -992,6 +1030,11 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     try {
       const markupConfig = Number(config?.markup_padrao || 50) || 50;
       const { data: { user } } = await supabase.auth.getUser();
+      const parseNumBr = (v: string): number => {
+        const s = String(v || '').trim();
+        const norm = s.includes(',') && s.includes('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(',', '.');
+        return parseFloat(norm) || 0;
+      };
       const res = await processarEntradaXmlNoEstoque({
         xmlRaw: xmlText,
         dadosParsed: nfeData,
@@ -1000,6 +1043,10 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
         qtdBoletosCustom: qtdBoletosNfe,
         primeiroVencimentoCustom: primeiroVencimentoNfe,
         lancarBoletos: lancarBoletosFinanceiro,
+        statusInicialBoletos: statusInicialNfe,
+        dataPagamentoBoletos: dataPagamentoNfe,
+        parcelasPagasBoletos: parcelasPagasNfe ?? undefined,
+        despesasCompra: despesasDraftToInputs(despesasCompraNfe, parseNumBr),
         markupConfig,
         userId: user?.id,
         forcarReprocessamento,
@@ -1241,6 +1288,11 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     setAcoes([]);
     setDuplicatasXml([]);
     setQtdBoletosNfe(1);
+    const hoje = todayIsoDate();
+    setStatusInicialNfe('pendente');
+    setDataPagamentoNfe(hoje);
+    setParcelasPagasNfe(null);
+    setDespesasCompraNfe(createEmptyDespesasCompraDraft(hoje));
     setChaveInput('');
     if (fileRef.current) fileRef.current.value = '';
   };
@@ -2406,39 +2458,153 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                   )}
                 </label>
 
-                {lancarBoletosFinanceiro && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                    <div>
-                      <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                        Qtd. Boletos / Parcelas
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={24}
-                        value={qtdBoletosNfe}
-                        onChange={(e) => setQtdBoletosNfe(Math.max(1, Math.min(24, Number(e.target.value) || 1)))}
-                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                {lancarBoletosFinanceiro && (() => {
+                  const usarDups = duplicatasXml.length > 0 && duplicatasXml.length === qtdBoletosNfe;
+                  const previewNfe = usarDups
+                    ? duplicatasXml.map((dup, idx) => ({
+                        numero: idx + 1,
+                        total: duplicatasXml.length,
+                        vencimento: dup.vencimento,
+                        valor: dup.valor,
+                      }))
+                    : Array.from({ length: qtdBoletosNfe }, (_, idx) => ({
+                        numero: idx + 1,
+                        total: qtdBoletosNfe,
+                        vencimento: addDaysIsoDate(primeiroVencimentoNfe, idx * 30),
+                        valor: nfeData.valorTotal / qtdBoletosNfe,
+                      }));
+                  const isParcelaPaga = (num: number) =>
+                    parcelasPagasNfe !== null ? parcelasPagasNfe.includes(num) : statusInicialNfe === 'pago';
+                  const temPaga = previewNfe.some((p) => isParcelaPaga(p.numero));
+                  const toggleParcela = (num: number) => {
+                    const base =
+                      parcelasPagasNfe ??
+                      (statusInicialNfe === 'pago' ? previewNfe.map((p) => p.numero) : []);
+                    const next = base.includes(num)
+                      ? base.filter((n) => n !== num)
+                      : [...base, num].sort((a, b) => a - b);
+                    setParcelasPagasNfe(next);
+                  };
+
+                  return (
+                    <div className="space-y-3 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                            Qtd. Boletos / Parcelas
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={24}
+                            value={qtdBoletosNfe}
+                            onChange={(e) => setQtdBoletosNfe(Math.max(1, Math.min(24, Number(e.target.value) || 1)))}
+                            className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                            1º Vencimento
+                          </label>
+                          <input
+                            type="date"
+                            value={primeiroVencimentoNfe}
+                            onChange={(e) => setPrimeiroVencimentoNfe(e.target.value)}
+                            className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                            Situação dos boletos
+                          </label>
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStatusInicialNfe('pendente');
+                                setParcelasPagasNfe(null);
+                              }}
+                              className={cn(
+                                'flex-1 rounded-lg border px-2 py-1.5 text-[11px] font-bold transition-colors',
+                                statusInicialNfe === 'pendente' && parcelasPagasNfe === null
+                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                  : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              Não pago
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStatusInicialNfe('pago');
+                                setParcelasPagasNfe(null);
+                              }}
+                              className={cn(
+                                'flex-1 rounded-lg border px-2 py-1.5 text-[11px] font-bold transition-colors',
+                                statusInicialNfe === 'pago' && parcelasPagasNfe === null
+                                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                  : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              Já pago
+                            </button>
+                          </div>
+                        </div>
+                        {temPaga && (
+                          <div>
+                            <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                              Data pagamento
+                            </label>
+                            <input
+                              type="date"
+                              value={dataPagamentoNfe}
+                              onChange={(e) => setDataPagamentoNfe(e.target.value)}
+                              className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <p className="text-[11px] text-muted-foreground">
+                          {usarDups
+                            ? 'Clique em cada duplicata para definir o que já está Pago / Não pago:'
+                            : `Será dividido em ${qtdBoletosNfe}x de ${(nfeData.valorTotal / qtdBoletosNfe).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} — clique para marcar Pago / Não pago:`}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {previewNfe.map((p) => {
+                            const paga = isParcelaPaga(p.numero);
+                            return (
+                              <button
+                                key={p.numero}
+                                type="button"
+                                onClick={() => toggleParcela(p.numero)}
+                                className={cn(
+                                  'px-2.5 py-1 rounded-md border text-[11px] transition-colors',
+                                  paga
+                                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                                    : 'bg-background border-border text-foreground hover:border-amber-500/50',
+                                )}
+                              >
+                                {p.numero}/{p.total} · {new Date(`${p.vencimento}T12:00:00`).toLocaleDateString('pt-BR')} ·{' '}
+                                <strong>{p.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</strong> ·{' '}
+                                <span className={paga ? 'font-bold text-emerald-700 dark:text-emerald-400' : 'font-semibold text-amber-700 dark:text-amber-400'}>
+                                  {paga ? 'Pago' : 'Não pago'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <DespesasCompraFields
+                        value={despesasCompraNfe}
+                        onChange={setDespesasCompraNfe}
+                        freteXmlSugestao={nfeData.vFreteTotal}
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                        1º Vencimento
-                      </label>
-                      <input
-                        type="date"
-                        value={primeiroVencimentoNfe}
-                        onChange={(e) => setPrimeiroVencimentoNfe(e.target.value)}
-                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div className="flex items-end text-[11px] text-muted-foreground pb-1">
-                      {duplicatasXml.length > 0 && duplicatasXml.length === qtdBoletosNfe
-                        ? `Vencimentos: ${duplicatasXml.map((d) => new Date(`${d.vencimento}T12:00:00`).toLocaleDateString('pt-BR')).join(', ')}`
-                        : `Será dividido em ${qtdBoletosNfe}x de ${(nfeData.valorTotal / qtdBoletosNfe).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} (a cada 30 dias)`}
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
               <div className="flex justify-end gap-3 pt-2">

@@ -114,9 +114,32 @@ export const CATEGORIAS_COMPRA = [
   'Mercadoria / Estoque',
   'Fornecedor Autopeças',
   'Frete de Compra',
+  'Custas de Boleto / Taxas',
+  'Seguro / Outras Despesas',
   'Embalagens / Insumos',
   'Outros (Compra)',
 ];
+
+export const CATEGORIAS_DESPESAS_COMPRA = [
+  'Frete de Compra',
+  'Custas de Boleto / Taxas',
+  'Seguro / Outras Despesas',
+  'Embalagens / Insumos',
+  'Outros (Compra)',
+];
+
+export const FILTRO_DESPESAS_COMPRA = '__despesas_compra__';
+
+export type FiltroStatusContaPagar = 'todos' | 'em_aberto' | StatusBoleto;
+
+export interface DespesaCompraItemInput {
+  categoria: string;
+  label: string;
+  valor: number;
+  pago: boolean;
+  data: string;
+  observacao?: string;
+}
 
 export const CATEGORIAS_CONSUMO = [
   'Energia Elétrica',
@@ -235,6 +258,9 @@ export function gerarParcelasContaPagar(input: {
   intervaloDias?: number;
   linha_digitavel?: string;
   observacao?: string;
+  statusInicial?: 'pendente' | 'pago';
+  dataPagamento?: string | null;
+  parcelasPagas?: number[];
 }): ContaPagarBoleto[] {
   const qtd = Math.max(1, Math.min(24, Math.round(input.parcelas || 1)));
   const totalCentavos = Math.max(0, Math.round((Number(input.valorTotal) || 0) * 100));
@@ -245,8 +271,12 @@ export function gerarParcelasContaPagar(input: {
 
   const lista: ContaPagarBoleto[] = [];
   for (let i = 0; i < qtd; i++) {
+    const numero = i + 1;
     const valorCentavos = i === 0 ? baseCentavos + restoCentavos : baseCentavos;
     const vencimento = addDaysIsoDate(input.primeiroVencimento, i * intervalo);
+    const estaPaga = input.parcelasPagas
+      ? input.parcelasPagas.includes(numero)
+      : input.statusInicial === 'pago';
     const uid =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -260,12 +290,12 @@ export function gerarParcelasContaPagar(input: {
       numero_nota: (input.numero_nota || '').trim(),
       nfe_chave: input.nfe_chave,
       descricao: (input.descricao || '').trim() || `Nota ${input.numero_nota || ''}`.trim(),
-      parcela_numero: i + 1,
+      parcela_numero: numero,
       parcela_total: qtd,
       valor: valorCentavos / 100,
       data_vencimento: vencimento,
-      data_pagamento: null,
-      status: calcularStatusEfetivo('pendente', vencimento),
+      data_pagamento: estaPaga ? (input.dataPagamento || todayIsoDate()) : null,
+      status: estaPaga ? 'pago' : calcularStatusEfetivo('pendente', vencimento),
       linha_digitavel: i === 0 ? (input.linha_digitavel || '').trim() : '',
       observacao: input.observacao?.trim() || undefined,
       created_at: nowIso,
@@ -273,6 +303,140 @@ export function gerarParcelasContaPagar(input: {
   }
 
   return lista;
+}
+
+export function gerarDespesasAcessoriaCompra(input: {
+  fornecedor: string;
+  numero_nota?: string;
+  nfe_chave?: string;
+  despesas: DespesaCompraItemInput[];
+}): ContaPagarBoleto[] {
+  const nowIso = new Date().toISOString();
+  const fornecedorSafe = (input.fornecedor || '').trim() || 'Não informado';
+  const notaSafe = (input.numero_nota || '').trim();
+  const resultado: ContaPagarBoleto[] = [];
+
+  for (let i = 0; i < input.despesas.length; i++) {
+    const item = input.despesas[i];
+    const valor = round2(Number(item.valor) || 0);
+    if (valor <= 0) continue;
+
+    const dataSafe = /^\d{4}-\d{2}-\d{2}$/.test(item.data || '') ? item.data : todayIsoDate();
+    const uid =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `desp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+
+    resultado.push({
+      id: uid,
+      tipo: 'compra',
+      categoria: item.categoria,
+      fornecedor: fornecedorSafe,
+      numero_nota: notaSafe,
+      nfe_chave: input.nfe_chave,
+      descricao: notaSafe ? `${item.label} — NF ${notaSafe}` : item.label,
+      parcela_numero: 1,
+      parcela_total: 1,
+      valor,
+      data_vencimento: dataSafe,
+      data_pagamento: item.pago ? dataSafe : null,
+      status: item.pago ? 'pago' : calcularStatusEfetivo('pendente', dataSafe),
+      linha_digitavel: '',
+      observacao: item.observacao?.trim() || undefined,
+      created_at: nowIso,
+    });
+  }
+
+  return resultado;
+}
+
+export function filtrarContasPagar(
+  contas: ContaPagarBoleto[],
+  filtros: {
+    tipo: 'todos' | TipoNotaFinanceira;
+    categoria: string;
+    status: FiltroStatusContaPagar;
+    busca: string;
+  },
+  hojeIso = todayIsoDate(),
+): ContaPagarBoleto[] {
+  const q = (filtros.busca || '').trim().toLowerCase();
+  const cat = (filtros.categoria || '').trim();
+
+  return contas
+    .map((c) => ({ ...c, status: calcularStatusEfetivo(c.status, c.data_vencimento, hojeIso) }))
+    .filter((c) => {
+      if (filtros.tipo !== 'todos' && c.tipo !== filtros.tipo) return false;
+      if (cat && cat !== 'todas') {
+        if (cat === FILTRO_DESPESAS_COMPRA) {
+          if (c.tipo !== 'compra' || !CATEGORIAS_DESPESAS_COMPRA.includes(c.categoria)) return false;
+        } else if (c.categoria !== cat) {
+          return false;
+        }
+      }
+      if (filtros.status === 'em_aberto') {
+        if (c.status !== 'pendente' && c.status !== 'vencido') return false;
+      } else if (filtros.status !== 'todos' && c.status !== filtros.status) {
+        return false;
+      }
+      if (q) {
+        const alvo = `${c.fornecedor} ${c.descricao} ${c.numero_nota} ${c.categoria} ${c.observacao || ''}`.toLowerCase();
+        if (!alvo.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => a.data_vencimento.localeCompare(b.data_vencimento));
+}
+
+export function resumirContasPagar(
+  contas: ContaPagarBoleto[],
+  hojeIso = todayIsoDate(),
+): {
+  total: number;
+  pago: number;
+  emAberto: number;
+  vencidoValor: number;
+  vencidoQtd: number;
+  qtdTotal: number;
+  qtdPago: number;
+  qtdEmAberto: number;
+} {
+  let total = 0;
+  let pago = 0;
+  let emAberto = 0;
+  let vencidoValor = 0;
+  let vencidoQtd = 0;
+  let qtdPago = 0;
+  let qtdEmAberto = 0;
+
+  for (const c of contas) {
+    const val = Number(c.valor || 0);
+    const st = calcularStatusEfetivo(c.status, c.data_vencimento, hojeIso);
+    total += val;
+    if (st === 'pago') {
+      pago += val;
+      qtdPago += 1;
+    } else if (st === 'vencido') {
+      emAberto += val;
+      vencidoValor += val;
+      vencidoQtd += 1;
+      qtdEmAberto += 1;
+    } else if (st === 'pendente') {
+      emAberto += val;
+      qtdEmAberto += 1;
+    }
+  }
+
+  return {
+    total: round2(total),
+    pago: round2(pago),
+    emAberto: round2(emAberto),
+    vencidoValor: round2(vencidoValor),
+    vencidoQtd,
+    qtdTotal: contas.length,
+    qtdPago,
+    qtdEmAberto,
+  };
 }
 
 export function gerarLinhaDigitavelLocal(valor: number, dataVencimento: string, nossoNumero: string): string {
