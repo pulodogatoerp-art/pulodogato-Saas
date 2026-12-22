@@ -8,6 +8,7 @@ import { useAppContext } from '@/components/Layout';
 import { cn } from '@/lib/utils';
 import CertificadoA1 from '@/components/CertificadoA1';
 import CepInput from '@/components/CepInput';
+import MfaConfigCard from '@/components/MfaConfigCard';
 
 interface ConfigMap {
   [key: string]: string;
@@ -600,6 +601,9 @@ export default function Configuracoes() {
           </button>
         </div>
       </div>
+
+      {/* Autenticação em 2 Etapas (2FA) */}
+      <MfaConfigCard />
     </div>
   );
 }

@@ -26,11 +26,10 @@ import {
 } from '@/lib/historico-fiscal';
 import {
   addDaysIsoDate,
-  carregarContasPagar,
   extrairDuplicatasXmlNFe,
   gerarDespesasAcessoriaCompra,
   gerarParcelasContaPagar,
-  salvarContasPagar,
+  substituirContasPorChaveNfe,
   todayIsoDate,
   type ContaPagarBoleto,
   type DespesaCompraItemInput,
@@ -972,11 +971,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
           despesas: opcoes.despesasCompra || [],
         });
 
-        const existentes = await carregarContasPagar();
-        const semMesmaChave = data.chaveAcesso
-          ? existentes.filter((c) => c.nfe_chave !== data.chaveAcesso)
-          : existentes;
-        await salvarContasPagar([...novosBoletos, ...despesasGeradas, ...semMesmaChave]);
+        await substituirContasPorChaveNfe(data.chaveAcesso, [...novosBoletos, ...despesasGeradas]);
       } catch (finErr) {
         console.warn('Falha não bloqueante ao lançar boletos no financeiro:', finErr);
       }

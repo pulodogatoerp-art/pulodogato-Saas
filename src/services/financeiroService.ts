@@ -520,39 +520,318 @@ async function saveJsonToConfig<T>(chave: string, value: T): Promise<void> {
   if (error) throw error;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function ensureUuid(id?: string): string {
+  if (id && UUID_REGEX.test(id)) return id;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function mapRowToContaPagar(row: any): ContaPagarBoleto {
+  const dataVenc = String(row.data_vencimento || todayIsoDate()).slice(0, 10);
+  const dataPag = row.data_pagamento ? String(row.data_pagamento).slice(0, 10) : null;
+  return {
+    id: ensureUuid(row.id),
+    tipo: row.tipo === 'consumo' ? 'consumo' : 'compra',
+    categoria: String(row.categoria || CATEGORIAS_COMPRA[0]),
+    fornecedor: String(row.fornecedor || 'Não informado'),
+    numero_nota: String(row.numero_nota || ''),
+    nfe_chave: row.nfe_chave || undefined,
+    descricao: String(row.descricao || ''),
+    parcela_numero: Math.max(1, Number(row.parcela_numero) || 1),
+    parcela_total: Math.max(1, Number(row.parcela_total) || 1),
+    valor: round2(Number(row.valor) || 0),
+    data_vencimento: dataVenc,
+    data_pagamento: dataPag,
+    status: calcularStatusEfetivo(row.status as StatusBoleto, dataVenc),
+    linha_digitavel: String(row.linha_digitavel || ''),
+    observacao: row.observacao || undefined,
+    created_at: row.created_at || new Date().toISOString(),
+  };
+}
+
+function mapContaPagarToRow(c: ContaPagarBoleto) {
+  const statusEfetivo = calcularStatusEfetivo(c.status, c.data_vencimento);
+  return {
+    id: ensureUuid(c.id),
+    tipo: c.tipo,
+    categoria: c.categoria,
+    fornecedor: c.fornecedor,
+    numero_nota: c.numero_nota || '',
+    nfe_chave: c.nfe_chave || null,
+    descricao: c.descricao,
+    parcela_numero: Math.max(1, Number(c.parcela_numero) || 1),
+    parcela_total: Math.max(1, Number(c.parcela_total) || 1),
+    valor: round2(Number(c.valor) || 0),
+    data_vencimento: c.data_vencimento,
+    data_pagamento: c.data_pagamento || null,
+    status: statusEfetivo,
+    linha_digitavel: c.linha_digitavel || '',
+    observacao: c.observacao || null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function mapRowToBoletoCliente(row: any): BoletoCliente {
+  const dataVenc = String(row.data_vencimento || todayIsoDate()).slice(0, 10);
+  const dataEmissao = String(row.data_emissao || todayIsoDate()).slice(0, 10);
+  const dataPag = row.data_pagamento ? String(row.data_pagamento).slice(0, 10) : null;
+  return {
+    id: ensureUuid(row.id),
+    cliente_id: row.cliente_id || null,
+    cliente_nome: String(row.cliente_nome || ''),
+    cliente_documento: String(row.cliente_documento || ''),
+    cliente_email: row.cliente_email || '',
+    cliente_telefone: row.cliente_telefone || '',
+    referencia: String(row.referencia || ''),
+    descricao: String(row.descricao || ''),
+    valor_bruto: round2(Number(row.valor_bruto) || 0),
+    taxa_valor: round2(Number(row.taxa_valor) || 0),
+    valor_liquido: round2(Number(row.valor_liquido) || 0),
+    data_emissao: dataEmissao,
+    data_vencimento: dataVenc,
+    data_pagamento: dataPag,
+    status: calcularStatusEfetivo(row.status as StatusBoleto, dataVenc),
+    gateway: (row.gateway || 'manual') as GatewayPagamento,
+    nosso_numero: String(row.nosso_numero || ''),
+    linha_digitavel: String(row.linha_digitavel || ''),
+    pix_copia_cola: row.pix_copia_cola || undefined,
+    pix_qr_base64: row.pix_qr_base64 || undefined,
+    boleto_url: row.boleto_url || undefined,
+    gateway_payment_id: row.gateway_payment_id || undefined,
+    created_at: row.created_at || new Date().toISOString(),
+  };
+}
+
+function mapBoletoClienteToRow(b: BoletoCliente) {
+  const statusEfetivo = calcularStatusEfetivo(b.status, b.data_vencimento);
+  return {
+    id: ensureUuid(b.id),
+    cliente_id: b.cliente_id && UUID_REGEX.test(b.cliente_id) ? b.cliente_id : null,
+    cliente_nome: b.cliente_nome,
+    cliente_documento: b.cliente_documento || '',
+    cliente_email: b.cliente_email || '',
+    cliente_telefone: b.cliente_telefone || '',
+    referencia: b.referencia || '',
+    descricao: b.descricao,
+    valor_bruto: round2(Number(b.valor_bruto) || 0),
+    taxa_valor: round2(Number(b.taxa_valor) || 0),
+    valor_liquido: round2(Number(b.valor_liquido) || 0),
+    data_emissao: b.data_emissao,
+    data_vencimento: b.data_vencimento,
+    data_pagamento: b.data_pagamento || null,
+    status: statusEfetivo,
+    gateway: b.gateway || 'manual',
+    nosso_numero: b.nosso_numero || '',
+    linha_digitavel: b.linha_digitavel || '',
+    pix_copia_cola: b.pix_copia_cola || null,
+    pix_qr_base64: b.pix_qr_base64 || null,
+    boleto_url: b.boleto_url || null,
+    gateway_payment_id: b.gateway_payment_id || null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function setLocalCache<T>(chave: string, value: T): void {
+  try {
+    localStorage.setItem(`pg_cache_${chave}`, JSON.stringify(value));
+  } catch {}
+}
+
+function getLocalCache<T>(chave: string, fallback: T): T {
+  try {
+    const cached = localStorage.getItem(`pg_cache_${chave}`);
+    if (cached) return JSON.parse(cached) as T;
+  } catch {}
+  return fallback;
+}
+
 export async function carregarContasPagar(): Promise<ContaPagarBoleto[]> {
-  const raw = await readJsonFromConfig<ContaPagarBoleto[]>(KEY_CONTAS, []);
-  if (!Array.isArray(raw)) return [];
-  return raw.map((c) => ({
-    ...c,
-    status: calcularStatusEfetivo(c.status, c.data_vencimento),
-  }));
+  try {
+    const { data, error } = await (supabase as any)
+      .from('financeiro_contas_pagar')
+      .select('*')
+      .order('data_vencimento', { ascending: true });
+
+    if (!error && Array.isArray(data)) {
+      const mapped = data.map(mapRowToContaPagar);
+      setLocalCache(KEY_CONTAS, mapped);
+      return mapped;
+    }
+  } catch {
+    // fallback para cache local offline
+  }
+
+  const cached = getLocalCache<ContaPagarBoleto[]>(KEY_CONTAS, []);
+  if (!Array.isArray(cached)) return [];
+  return cached.map(mapRowToContaPagar);
+}
+
+export async function inserirContasPagar(novas: ContaPagarBoleto[]): Promise<ContaPagarBoleto[]> {
+  if (novas.length === 0) return [];
+  const rows = novas.map(mapContaPagarToRow);
+  const { data, error } = await (supabase as any)
+    .from('financeiro_contas_pagar')
+    .upsert(rows, { onConflict: 'id' })
+    .select('*');
+  if (error) throw error;
+  return Array.isArray(data) ? data.map(mapRowToContaPagar) : novas.map(mapRowToContaPagar);
+}
+
+export async function substituirContasPorChaveNfe(
+  nfeChave: string | undefined,
+  novas: ContaPagarBoleto[],
+): Promise<ContaPagarBoleto[]> {
+  if (nfeChave) {
+    const { error: delErr } = await (supabase as any)
+      .from('financeiro_contas_pagar')
+      .delete()
+      .eq('nfe_chave', nfeChave);
+    if (delErr) throw delErr;
+  }
+  return inserirContasPagar(novas);
+}
+
+export async function atualizarContaPagar(
+  id: string,
+  patch: Partial<Pick<ContaPagarBoleto, 'status' | 'data_pagamento'>>,
+): Promise<void> {
+  const { error } = await (supabase as any)
+    .from('financeiro_contas_pagar')
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq('id', id);
+  if (error) throw error;
+}
+
+export async function excluirContaPagar(id: string): Promise<void> {
+  const { error } = await (supabase as any)
+    .from('financeiro_contas_pagar')
+    .delete()
+    .eq('id', id);
+  if (error) throw error;
 }
 
 export async function salvarContasPagar(lista: ContaPagarBoleto[]): Promise<ContaPagarBoleto[]> {
-  const normalized = lista.map((c) => ({
-    ...c,
-    status: calcularStatusEfetivo(c.status, c.data_vencimento),
-  }));
-  await saveJsonToConfig(KEY_CONTAS, normalized);
+  const rows = lista.map(mapContaPagarToRow);
+  const keepIds = new Set(rows.map((r) => r.id));
+
+  const { data: atuais, error: selErr } = await (supabase as any)
+    .from('financeiro_contas_pagar')
+    .select('id');
+  if (selErr) throw selErr;
+
+  const idsRemover = (atuais ?? [])
+    .map((r: any) => String(r.id))
+    .filter((id: string) => !keepIds.has(id));
+
+  if (rows.length > 0) {
+    const { error: upErr } = await (supabase as any)
+      .from('financeiro_contas_pagar')
+      .upsert(rows, { onConflict: 'id' });
+    if (upErr) throw upErr;
+  }
+
+  if (idsRemover.length > 0) {
+    const { error: delErr } = await (supabase as any)
+      .from('financeiro_contas_pagar')
+      .delete()
+      .in('id', idsRemover);
+    if (delErr) throw delErr;
+  }
+
+  const normalized = rows.map(mapRowToContaPagar);
+  setLocalCache(KEY_CONTAS, normalized);
   return normalized;
 }
 
 export async function carregarBoletosClientes(): Promise<BoletoCliente[]> {
-  const raw = await readJsonFromConfig<BoletoCliente[]>(KEY_BOLETOS, []);
-  if (!Array.isArray(raw)) return [];
-  return raw.map((b) => ({
-    ...b,
-    status: calcularStatusEfetivo(b.status, b.data_vencimento),
-  }));
+  try {
+    const { data, error } = await (supabase as any)
+      .from('financeiro_boletos_clientes')
+      .select('*')
+      .order('data_vencimento', { ascending: true });
+
+    if (!error && Array.isArray(data)) {
+      const mapped = data.map(mapRowToBoletoCliente);
+      setLocalCache(KEY_BOLETOS, mapped);
+      return mapped;
+    }
+  } catch {
+    // fallback para cache local offline
+  }
+
+  const cached = getLocalCache<BoletoCliente[]>(KEY_BOLETOS, []);
+  if (!Array.isArray(cached)) return [];
+  return cached.map(mapRowToBoletoCliente);
+}
+
+export async function inserirBoletoCliente(boleto: BoletoCliente): Promise<BoletoCliente> {
+  const row = mapBoletoClienteToRow(boleto);
+  const { data, error } = await (supabase as any)
+    .from('financeiro_boletos_clientes')
+    .upsert(row, { onConflict: 'id' })
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data ? mapRowToBoletoCliente(data) : mapRowToBoletoCliente(row);
+}
+
+export async function atualizarBoletoCliente(
+  id: string,
+  patch: Partial<Pick<BoletoCliente, 'status' | 'data_pagamento'>>,
+): Promise<void> {
+  const { error } = await (supabase as any)
+    .from('financeiro_boletos_clientes')
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq('id', id);
+  if (error) throw error;
+}
+
+export async function excluirBoletoCliente(id: string): Promise<void> {
+  const { error } = await (supabase as any)
+    .from('financeiro_boletos_clientes')
+    .delete()
+    .eq('id', id);
+  if (error) throw error;
 }
 
 export async function salvarBoletosClientes(lista: BoletoCliente[]): Promise<BoletoCliente[]> {
-  const normalized = lista.map((b) => ({
-    ...b,
-    status: calcularStatusEfetivo(b.status, b.data_vencimento),
-  }));
-  await saveJsonToConfig(KEY_BOLETOS, normalized);
+  const rows = lista.map(mapBoletoClienteToRow);
+  const keepIds = new Set(rows.map((r) => r.id));
+
+  const { data: atuais, error: selErr } = await (supabase as any)
+    .from('financeiro_boletos_clientes')
+    .select('id');
+  if (selErr) throw selErr;
+
+  const idsRemover = (atuais ?? [])
+    .map((r: any) => String(r.id))
+    .filter((id: string) => !keepIds.has(id));
+
+  if (rows.length > 0) {
+    const { error: upErr } = await (supabase as any)
+      .from('financeiro_boletos_clientes')
+      .upsert(rows, { onConflict: 'id' });
+    if (upErr) throw upErr;
+  }
+
+  if (idsRemover.length > 0) {
+    const { error: delErr } = await (supabase as any)
+      .from('financeiro_boletos_clientes')
+      .delete()
+      .in('id', idsRemover);
+    if (delErr) throw delErr;
+  }
+
+  const normalized = rows.map(mapRowToBoletoCliente);
+  setLocalCache(KEY_BOLETOS, normalized);
   return normalized;
 }
 

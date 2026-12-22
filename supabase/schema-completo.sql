@@ -631,6 +631,110 @@ CREATE INDEX IF NOT EXISTS idx_api_keys_created_by ON public.api_keys (created_b
 CREATE INDEX IF NOT EXISTS idx_produtos_codigo_fabrica ON public.produtos (codigo_fabrica) WHERE codigo_fabrica IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_clientes_created_at ON public.clientes (created_at DESC);
 
+-- 16.5. FINANCEIRO RELACIONAL (Contas a Pagar e Boletos de Clientes) + RLS
+REVOKE EXECUTE ON FUNCTION public.decrement_stock(uuid, integer) FROM PUBLIC, anon, authenticated;
+
+CREATE TABLE IF NOT EXISTS public.financeiro_contas_pagar (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tipo text NOT NULL CHECK (tipo IN ('compra', 'consumo')),
+  categoria text NOT NULL,
+  fornecedor text NOT NULL,
+  numero_nota text NOT NULL DEFAULT '',
+  nfe_chave text,
+  descricao text NOT NULL,
+  parcela_numero integer NOT NULL DEFAULT 1 CHECK (parcela_numero >= 1),
+  parcela_total integer NOT NULL DEFAULT 1 CHECK (parcela_total >= 1),
+  valor numeric(12,2) NOT NULL CHECK (valor >= 0),
+  data_vencimento date NOT NULL,
+  data_pagamento date,
+  status text NOT NULL CHECK (status IN ('pendente', 'pago', 'vencido', 'cancelado')),
+  linha_digitavel text NOT NULL DEFAULT '',
+  observacao text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.financeiro_boletos_clientes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  cliente_id uuid REFERENCES public.clientes(id) ON DELETE SET NULL,
+  cliente_nome text NOT NULL,
+  cliente_documento text NOT NULL DEFAULT '',
+  cliente_email text NOT NULL DEFAULT '',
+  cliente_telefone text NOT NULL DEFAULT '',
+  referencia text NOT NULL DEFAULT '',
+  descricao text NOT NULL,
+  valor_bruto numeric(12,2) NOT NULL CHECK (valor_bruto >= 0),
+  taxa_valor numeric(12,2) NOT NULL DEFAULT 0 CHECK (taxa_valor >= 0),
+  valor_liquido numeric(12,2) NOT NULL CHECK (valor_liquido >= 0),
+  data_emissao date NOT NULL,
+  data_vencimento date NOT NULL,
+  data_pagamento date,
+  status text NOT NULL CHECK (status IN ('pendente', 'pago', 'vencido', 'cancelado')),
+  gateway text NOT NULL DEFAULT 'manual',
+  nosso_numero text NOT NULL DEFAULT '',
+  linha_digitavel text NOT NULL DEFAULT '',
+  pix_copia_cola text,
+  pix_qr_base64 text,
+  boleto_url text,
+  gateway_payment_id text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_fin_contas_vencimento ON public.financeiro_contas_pagar (data_vencimento);
+CREATE INDEX IF NOT EXISTS idx_fin_contas_tipo_cat_status ON public.financeiro_contas_pagar (tipo, categoria, status);
+CREATE INDEX IF NOT EXISTS idx_fin_contas_nfe_chave ON public.financeiro_contas_pagar (nfe_chave) WHERE nfe_chave IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_fin_boletos_vencimento ON public.financeiro_boletos_clientes (data_vencimento);
+CREATE INDEX IF NOT EXISTS idx_fin_boletos_cliente_id ON public.financeiro_boletos_clientes (cliente_id) WHERE cliente_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_fin_boletos_status ON public.financeiro_boletos_clientes (status);
+
+ALTER TABLE public.financeiro_contas_pagar ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.financeiro_boletos_clientes ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.financeiro_contas_pagar, public.financeiro_boletos_clientes FROM anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.financeiro_contas_pagar, public.financeiro_boletos_clientes TO authenticated, service_role;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'financeiro_contas_pagar' AND policyname = 'Autenticados leem financeiro_contas_pagar'
+  ) THEN
+    CREATE POLICY "Autenticados leem financeiro_contas_pagar"
+      ON public.financeiro_contas_pagar FOR SELECT TO authenticated
+      USING (true);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'financeiro_contas_pagar' AND policyname = 'Admins gerenciam financeiro_contas_pagar'
+  ) THEN
+    CREATE POLICY "Admins gerenciam financeiro_contas_pagar"
+      ON public.financeiro_contas_pagar FOR ALL TO authenticated
+      USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::app_role)))
+      WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::app_role)));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'financeiro_boletos_clientes' AND policyname = 'Autenticados leem financeiro_boletos_clientes'
+  ) THEN
+    CREATE POLICY "Autenticados leem financeiro_boletos_clientes"
+      ON public.financeiro_boletos_clientes FOR SELECT TO authenticated
+      USING (true);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'financeiro_boletos_clientes' AND policyname = 'Admins gerenciam financeiro_boletos_clientes'
+  ) THEN
+    CREATE POLICY "Admins gerenciam financeiro_boletos_clientes"
+      ON public.financeiro_boletos_clientes FOR ALL TO authenticated
+      USING ((SELECT private.has_role((SELECT auth.uid()), 'admin'::app_role)))
+      WITH CHECK ((SELECT private.has_role((SELECT auth.uid()), 'admin'::app_role)));
+  END IF;
+END $$;
+
 -- 17. PERMISSÕES GLOBAIS (GRANTS) — apenas authenticated e service_role (sem exposição pública anon)
 GRANT USAGE ON SCHEMA public TO authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO authenticated, service_role;

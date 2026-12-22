@@ -8,6 +8,8 @@ let authCallback: ((event: AuthChangeEvent, session: Session | null) => void) | 
 const mockGetSession = vi.fn();
 const mockUnsubscribe = vi.fn();
 let roleDelayMs = 0;
+let mockDbRole = 'admin';
+let mockAalData: { currentLevel: string; nextLevel: string } | null = null;
 
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
@@ -17,6 +19,10 @@ vi.mock('@/integrations/supabase/client', () => ({
         authCallback = cb;
         return { data: { subscription: { unsubscribe: mockUnsubscribe } } };
       },
+      mfa: {
+        getAuthenticatorAssuranceLevel: () =>
+          Promise.resolve({ data: mockAalData, error: null }),
+      },
     },
     from: (table: string) => ({
       select: () => ({
@@ -24,10 +30,10 @@ vi.mock('@/integrations/supabase/client', () => ({
           if (table === 'user_roles') {
             if (roleDelayMs > 0) {
               return new Promise((resolve) =>
-                setTimeout(() => resolve({ data: [{ role: 'admin' }], error: null }), roleDelayMs)
+                setTimeout(() => resolve({ data: [{ role: mockDbRole }], error: null }), roleDelayMs)
               );
             }
-            return Promise.resolve({ data: [{ role: 'admin' }], error: null });
+            return Promise.resolve({ data: [{ role: mockDbRole }], error: null });
           }
           return {
             maybeSingle: () => Promise.resolve({ data: { nome: 'Marcelo' }, error: null }),
@@ -60,6 +66,8 @@ describe('AuthProvider tab switch & focus stability', () => {
     localStorage.clear();
     authCallback = null;
     roleDelayMs = 0;
+    mockDbRole = 'admin';
+    mockAalData = null;
     mockGetSession.mockResolvedValue({ data: { session: fakeSession } });
   });
 
@@ -163,6 +171,58 @@ describe('AuthProvider tab switch & focus stability', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('logged-out')).toBeInTheDocument();
+    });
+  });
+
+  it('blocks localStorage role escalation for non-admin users and clears tampered key', async () => {
+    mockDbRole = 'vendedor';
+    localStorage.setItem('pecafacil_active_role', 'admin');
+
+    function Harness() {
+      const { role, loading, setUserRole } = useAuth();
+      if (loading) return <div data-testid="loading">Carregando...</div>;
+      return (
+        <div>
+          <span data-testid="role">{role}</span>
+          <button type="button" onClick={() => setUserRole('admin')}>
+            Escalar
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <AuthProvider>
+        <Harness />
+      </AuthProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('role')).toHaveTextContent('vendedor');
+    });
+    expect(localStorage.getItem('pecafacil_active_role')).toBeNull();
+
+    fireEvent.click(screen.getByText('Escalar'));
+    expect(screen.getByTestId('role')).toHaveTextContent('vendedor');
+  });
+
+  it('flags mfaRequired when authenticator assurance level is aal1 -> aal2', async () => {
+    mockAalData = { currentLevel: 'aal1', nextLevel: 'aal2' };
+
+    function Harness() {
+      const { mfaRequired, loading } = useAuth();
+      if (loading) return <div data-testid="loading">Carregando...</div>;
+      return <div data-testid="mfa">{String(mfaRequired)}</div>;
+    }
+
+    render(
+      <AuthProvider>
+        <Harness />
+      </AuthProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mfa')).toHaveTextContent('true');
     });
   });
 });

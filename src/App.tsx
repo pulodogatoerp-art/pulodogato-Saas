@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import Layout from "./components/Layout";
 import Login from "./pages/Login";
+import MfaChallengeScreen from "./components/MfaChallengeScreen";
 import { AuthProvider, useAuth } from "./hooks/useAuth";
 import { useInactivityLogout } from "./hooks/useInactivityLogout";
 import { CadastroModalProvider } from "./contexts/CadastroModalContext";
@@ -51,7 +52,7 @@ function AdminRoute({ children }: { children: ReactNode }) {
 }
 
 function AppRoutes() {
-  const { user, loading } = useAuth();
+  const { user, loading, mfaRequired, completeMfa } = useAuth();
   useInactivityLogout({ enabled: Boolean(user) });
 
   if (loading) {
@@ -68,6 +69,10 @@ function AppRoutes() {
         </Routes>
       </Suspense>
     );
+  }
+
+  if (mfaRequired) {
+    return <MfaChallengeScreen onVerified={completeMfa} />;
   }
 
   return (

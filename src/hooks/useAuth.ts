@@ -11,8 +11,10 @@ export interface AuthUser {
   role: AppRole | null;
   nome: string;
   loading: boolean;
+  mfaRequired: boolean;
   setUserRole: (newRole: AppRole) => void;
   refreshUser: () => Promise<void>;
+  completeMfa: () => Promise<void>;
 }
 
 type UserRoleRow = Pick<Database['public']['Tables']['user_roles']['Row'], 'role'>;
@@ -46,24 +48,60 @@ async function loadUserData(userId: string): Promise<{ role: AppRole; nome: stri
   }
 }
 
+async function checkMfaRequired(): Promise<boolean> {
+  try {
+    const res = await supabase.auth.mfa?.getAuthenticatorAssuranceLevel?.();
+    const data = res?.data;
+    return Boolean(data && data.currentLevel === 'aal1' && data.nextLevel === 'aal2');
+  } catch {
+    return false;
+  }
+}
+
+function resolveEffectiveRole(realRole: AppRole): AppRole {
+  if (realRole !== 'admin') {
+    try {
+      localStorage.removeItem('pecafacil_active_role');
+    } catch {}
+    return realRole;
+  }
+  try {
+    const savedOverride = localStorage.getItem('pecafacil_active_role') as AppRole | null;
+    if (savedOverride && ROLE_PRIORITY.includes(savedOverride)) {
+      return savedOverride;
+    }
+  } catch {}
+  return realRole;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  const [role, setRole] = useState<AppRole | null>(() => {
-    return (localStorage.getItem('pecafacil_active_role') as AppRole) || null;
-  });
+  const [role, setRole] = useState<AppRole | null>(null);
   const [nome, setNome] = useState('');
   const [loading, setLoading] = useState(true);
+  const [mfaRequired, setMfaRequired] = useState(false);
   const requestIdRef = useRef(0);
   const loadedUserIdRef = useRef<string | null>(null);
   const loadingUserIdRef = useRef<string | null>(null);
+  const realRoleRef = useRef<AppRole | null>(null);
 
   const setUserRole = (newRole: AppRole) => {
+    // Somente admin real (validado no Postgres) pode alternar visualização local de papel
+    if (realRoleRef.current !== 'admin') return;
     setRole(newRole);
-    localStorage.setItem('pecafacil_active_role', newRole);
-    // Tenta atualizar no Supabase se houver usuário autenticado
-    if (user?.id) {
-      supabase.from('user_roles').upsert({ user_id: user.id, role: newRole } as any).then(() => {});
+    try {
+      localStorage.setItem('pecafacil_active_role', newRole);
+    } catch {}
+  };
+
+  const completeMfa = async () => {
+    const required = await checkMfaRequired();
+    setMfaRequired(required);
+    const { data: { session: curSession } } = await supabase.auth.getSession();
+    if (curSession) {
+      setSession(curSession);
+      setUser(curSession.user);
     }
   };
 
@@ -75,10 +113,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       requestIdRef.current += 1;
       loadedUserIdRef.current = null;
       loadingUserIdRef.current = null;
+      realRoleRef.current = null;
       setSession(null);
       setUser(null);
       setRole(null);
       setNome('');
+      setMfaRequired(false);
       setLoading(false);
       return;
     }
@@ -98,13 +138,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const requestId = ++requestIdRef.current;
-      const userData = await loadUserData(nextUserId);
+      const [userData, needsMfa] = await Promise.all([
+        loadUserData(nextUserId),
+        checkMfaRequired(),
+      ]);
       if (requestId !== requestIdRef.current) return;
 
-      const savedOverride = localStorage.getItem('pecafacil_active_role') as AppRole | null;
-      const finalRole = savedOverride || userData.role;
-
-      setRole(finalRole);
+      realRoleRef.current = userData.role;
+      setRole(resolveEffectiveRole(userData.role));
+      setMfaRequired(needsMfa);
       setNome(userData.nome || (nextSession.user.email ? nextSession.user.email.split('@')[0] : 'Usuário'));
       return;
     }
@@ -118,14 +160,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(nextSession.user);
     setLoading(true);
     try {
-      const userData = await loadUserData(nextUserId);
+      const [userData, needsMfa] = await Promise.all([
+        loadUserData(nextUserId),
+        checkMfaRequired(),
+      ]);
       if (requestId !== requestIdRef.current) return;
 
-      const savedOverride = localStorage.getItem('pecafacil_active_role') as AppRole | null;
-      const finalRole = savedOverride || userData.role;
-
+      realRoleRef.current = userData.role;
       loadedUserIdRef.current = nextUserId;
-      setRole(finalRole);
+      setRole(resolveEffectiveRole(userData.role));
+      setMfaRequired(needsMfa);
       setNome(userData.nome || (nextSession.user.email ? nextSession.user.email.split('@')[0] : 'Usuário'));
     } finally {
       if (requestId === requestIdRef.current) {
@@ -173,7 +217,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return createElement(
     AuthContext.Provider,
-    { value: { user, session, role, nome, loading, setUserRole, refreshUser } },
+    { value: { user, session, role, nome, loading, mfaRequired, setUserRole, refreshUser, completeMfa } },
     children
   );
 }

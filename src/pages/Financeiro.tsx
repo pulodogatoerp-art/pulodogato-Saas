@@ -23,20 +23,24 @@ import {
   FILTRO_DESPESAS_COMPRA,
   GATEWAY_LABELS,
   addDaysIsoDate,
+  atualizarBoletoCliente,
+  atualizarContaPagar,
   calcularStatusEfetivo,
   calcularTaxaPagamento,
   carregarBoletosClientes,
   carregarConfiguracaoFinanceira,
   carregarContasPagar,
+  excluirBoletoCliente,
+  excluirContaPagar,
   filtrarContasPagar,
   gerarBoletoParaCliente,
   gerarDespesasAcessoriaCompra,
   gerarParcelasContaPagar,
+  inserirBoletoCliente,
+  inserirContasPagar,
   mapearFormaPagamentoParaTaxa,
   resumirContasPagar,
-  salvarBoletosClientes,
   salvarConfiguracaoFinanceira,
-  salvarContasPagar,
   todayIsoDate,
   type BoletoCliente,
   type ConfiguracaoFinanceira,
@@ -222,23 +226,48 @@ export default function Financeiro() {
     setCfgForm(configFin);
   }, [configFin]);
 
-  // Mutations
-  const salvarContasMutation = useMutation({
-    mutationFn: salvarContasPagar,
-    onSuccess: (updated) => {
-      queryClient.setQueryData(['financeiro-contas-pagar'], updated);
-      queryClient.invalidateQueries({ queryKey: ['financeiro-contas-pagar'] });
-    },
+  // Mutations granulares (tabelas relacionais Postgres com RLS)
+  const invalidarContas = () => queryClient.invalidateQueries({ queryKey: ['financeiro-contas-pagar'] });
+  const invalidarBoletos = () => queryClient.invalidateQueries({ queryKey: ['financeiro-boletos-clientes'] });
+
+  const inserirContasMutation = useMutation({
+    mutationFn: inserirContasPagar,
+    onSuccess: () => invalidarContas(),
     onError: (e: any) => toast({ title: 'Erro ao salvar lançamento', description: e.message, variant: 'destructive' }),
   });
 
-  const salvarBoletosMutation = useMutation({
-    mutationFn: salvarBoletosClientes,
-    onSuccess: (updated) => {
-      queryClient.setQueryData(['financeiro-boletos-clientes'], updated);
-      queryClient.invalidateQueries({ queryKey: ['financeiro-boletos-clientes'] });
-    },
-    onError: (e: any) => toast({ title: 'Erro ao atualizar boletos', description: e.message, variant: 'destructive' }),
+  const salvarContasMutation = inserirContasMutation;
+
+  const atualizarContaMutation = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Partial<Pick<ContaPagarBoleto, 'status' | 'data_pagamento'>> }) =>
+      atualizarContaPagar(id, patch),
+    onSuccess: () => invalidarContas(),
+    onError: (e: any) => toast({ title: 'Erro ao atualizar lançamento', description: e.message, variant: 'destructive' }),
+  });
+
+  const excluirContaMutation = useMutation({
+    mutationFn: excluirContaPagar,
+    onSuccess: () => invalidarContas(),
+    onError: (e: any) => toast({ title: 'Erro ao excluir lançamento', description: e.message, variant: 'destructive' }),
+  });
+
+  const inserirBoletoMutation = useMutation({
+    mutationFn: inserirBoletoCliente,
+    onSuccess: () => invalidarBoletos(),
+    onError: (e: any) => toast({ title: 'Erro ao salvar boleto', description: e.message, variant: 'destructive' }),
+  });
+
+  const atualizarBoletoMutation = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Partial<Pick<BoletoCliente, 'status' | 'data_pagamento'>> }) =>
+      atualizarBoletoCliente(id, patch),
+    onSuccess: () => invalidarBoletos(),
+    onError: (e: any) => toast({ title: 'Erro ao atualizar boleto', description: e.message, variant: 'destructive' }),
+  });
+
+  const excluirBoletoMutation = useMutation({
+    mutationFn: excluirBoletoCliente,
+    onSuccess: () => invalidarBoletos(),
+    onError: (e: any) => toast({ title: 'Erro ao excluir boleto', description: e.message, variant: 'destructive' }),
   });
 
   const salvarConfigMutation = useMutation({
@@ -331,7 +360,7 @@ export default function Financeiro() {
     const qtdPagos = todosNovos.filter((item) => item.status === 'pago').length;
     const qtdEmAberto = todosNovos.length - qtdPagos;
 
-    await salvarContasMutation.mutateAsync([...todosNovos, ...contasPagar]);
+    await inserirContasMutation.mutateAsync(todosNovos);
     toast({
       title: `${todosNovos.length} lançamento(s) salvo(s)!`,
       description: `${formPagar.tipo === 'compra' ? 'Nota de Compra' : 'Conta de Consumo'} · ${qtdPagos} pago(s), ${qtdEmAberto} em aberto${novasDespesas.length > 0 ? ` (${novasDespesas.length} despesa(s) acessória(s))` : ''}`,
@@ -357,13 +386,11 @@ export default function Financeiro() {
 
   const handleMarcarPagoConta = async (id: string, pagar: boolean) => {
     if (!isAdmin) return;
+    const target = contasPagar.find((c) => c.id === id);
+    if (!target) return;
     const dataPag = pagar ? dataPagamentoCustom[id] || hoje : null;
-    const updated = contasPagar.map((c) => {
-      if (c.id !== id) return c;
-      const nextStatus: StatusBoleto = pagar ? 'pago' : calcularStatusEfetivo('pendente', c.data_vencimento);
-      return { ...c, status: nextStatus, data_pagamento: dataPag };
-    });
-    await salvarContasMutation.mutateAsync(updated);
+    const nextStatus: StatusBoleto = pagar ? 'pago' : calcularStatusEfetivo('pendente', target.data_vencimento);
+    await atualizarContaMutation.mutateAsync({ id, patch: { status: nextStatus, data_pagamento: dataPag } });
     toast({ title: pagar ? `Pagamento registrado em ${fmtDate(dataPag)}` : 'Baixa de pagamento desfeita' });
   };
 
@@ -372,15 +399,14 @@ export default function Financeiro() {
     setDataPagamentoCustom((prev) => ({ ...prev, [id]: novaData }));
     const target = contasPagar.find((c) => c.id === id);
     if (target && target.status === 'pago') {
-      const updated = contasPagar.map((c) => (c.id === id ? { ...c, data_pagamento: novaData } : c));
-      await salvarContasMutation.mutateAsync(updated);
+      await atualizarContaMutation.mutateAsync({ id, patch: { data_pagamento: novaData } });
       toast({ title: `Data de pagamento atualizada para ${fmtDate(novaData)}` });
     }
   };
 
   const handleExcluirConta = async (id: string) => {
     if (!isAdmin || !confirm('Excluir este lançamento/boleto?')) return;
-    await salvarContasMutation.mutateAsync(contasPagar.filter((c) => c.id !== id));
+    await excluirContaMutation.mutateAsync(id);
     toast({ title: 'Lançamento removido.' });
   };
 
@@ -439,11 +465,11 @@ export default function Financeiro() {
         configFin,
       );
 
-      await salvarBoletosMutation.mutateAsync([boleto, ...boletosClientes]);
-      setBoletoModal(boleto);
+      const savedBoleto = await inserirBoletoMutation.mutateAsync(boleto);
+      setBoletoModal(savedBoleto);
       toast({
-        title: `Boleto ${boleto.referencia} gerado!`,
-        description: gatewayAviso || `Líquido após taxa: ${fmt(boleto.valor_liquido)}`,
+        title: `Boleto ${savedBoleto.referencia} gerado!`,
+        description: gatewayAviso || `Líquido após taxa: ${fmt(savedBoleto.valor_liquido)}`,
       });
       setFormBoleto({
         cliente_id: '',
@@ -463,19 +489,17 @@ export default function Financeiro() {
 
   const handleMarcarPagoBoletoCliente = async (id: string, pagar: boolean) => {
     if (!isAdmin) return;
+    const target = boletosClientes.find((b) => b.id === id);
+    if (!target) return;
     const dataPag = pagar ? hoje : null;
-    const updated = boletosClientes.map((b) => {
-      if (b.id !== id) return b;
-      const nextStatus: StatusBoleto = pagar ? 'pago' : calcularStatusEfetivo('pendente', b.data_vencimento);
-      return { ...b, status: nextStatus, data_pagamento: dataPag };
-    });
-    await salvarBoletosMutation.mutateAsync(updated);
+    const nextStatus: StatusBoleto = pagar ? 'pago' : calcularStatusEfetivo('pendente', target.data_vencimento);
+    await atualizarBoletoMutation.mutateAsync({ id, patch: { status: nextStatus, data_pagamento: dataPag } });
     toast({ title: pagar ? 'Boleto de cliente marcado como pago!' : 'Baixa desfeita' });
   };
 
   const handleExcluirBoletoCliente = async (id: string) => {
     if (!isAdmin || !confirm('Excluir este boleto de cliente?')) return;
-    await salvarBoletosMutation.mutateAsync(boletosClientes.filter((b) => b.id !== id));
+    await excluirBoletoMutation.mutateAsync(id);
     toast({ title: 'Boleto removido.' });
   };
 
