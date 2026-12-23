@@ -11,6 +11,7 @@ import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import {
   DEFAULT_CONFIG_ESPECIALISTA,
+  GEMINI_MODELS,
   NVIDIA_MODELS,
   carregarConfigEspecialista,
   carregarRepositorioDocs,
@@ -24,6 +25,13 @@ import {
   type MensagemEspecialista,
   type SegmentoPeca,
 } from '@/services/especialistaPecasService';
+
+function labelProvedorIA(provedor?: string, modelo?: string): string {
+  if (provedor === 'gemini+nvidia') return 'Gemini + NVIDIA Auxiliar';
+  if (provedor === 'gemini') return 'Gemini Coordenador';
+  if (provedor === 'nvidia') return 'NVIDIA Auxiliar (Fallback)';
+  return modelo || 'sistema';
+}
 
 const SEGMENTOS: Array<{ id: SegmentoPeca; label: string; icon: React.ComponentType<any> }> = [
   { id: 'Todos', label: 'Todos', icon: Sparkles },
@@ -98,7 +106,13 @@ export default function EspecialistaPecas() {
 
   const [cfgForm, setCfgForm] = useState<ConfiguracaoEspecialistaIA>(DEFAULT_CONFIG_ESPECIALISTA);
   const [showKey, setShowKey] = useState(false);
-  const [bridgeStatus, setBridgeStatus] = useState<{ online: boolean; pypdf?: boolean; nvidiaConfigured?: boolean } | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<{
+    online: boolean;
+    pypdf?: boolean;
+    nvidiaConfigured?: boolean;
+    geminiConfigured?: boolean;
+    provider?: string;
+  } | null>(null);
   const [testandoBridge, setTestandoBridge] = useState(false);
 
   useEffect(() => {
@@ -134,7 +148,7 @@ export default function EspecialistaPecas() {
       queryClient.invalidateQueries({ queryKey: ['especialista-config'] });
       toast({
         title: 'Configurações do Especialista salvas!',
-        description: `Provedor ativo: ${saved.provedor === 'nvidia' ? 'NVIDIA NIM Free' : 'Google Gemini'}`,
+        description: `Coordenador ativo: ${saved.provedor === 'gemini' ? 'Gemini Coordenador + NVIDIA Auxiliar' : 'NVIDIA NIM Principal'}`,
       });
     },
     onError: (err: any) => {
@@ -293,13 +307,25 @@ export default function EspecialistaPecas() {
           <span
             className={cn(
               'inline-flex items-center gap-1.5 px-3 py-1 rounded-full border font-semibold',
-              cfgForm.nvidia_api_key || bridgeStatus?.nvidiaConfigured
+              bridgeStatus?.geminiConfigured || cfgForm.gemini_api_key
                 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
                 : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30',
             )}
           >
             <Sparkles size={12} />
-            {cfgForm.provedor === 'nvidia' ? `NVIDIA Free (${cfgForm.nvidia_model.split('/')[1] || cfgForm.nvidia_model})` : `Gemini (${cfgForm.gemini_model})`}
+            Gemini Coordenador
+          </span>
+
+          <span
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-1 rounded-full border font-semibold',
+              bridgeStatus?.nvidiaConfigured || cfgForm.nvidia_api_key
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                : 'bg-muted text-muted-foreground border-border',
+            )}
+          >
+            <Bot size={12} />
+            NVIDIA Auxiliar
           </span>
 
           <span
@@ -309,9 +335,9 @@ export default function EspecialistaPecas() {
                 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
                 : 'bg-muted text-muted-foreground border-border',
             )}
-            title="Ponte Python local para extração rápida de PDFs, busca web e proxy NVIDIA"
+            title="Servidor Oracle com extração de PDF, busca web e orquestração Gemini + NVIDIA"
           >
-            {bridgeStatus?.online ? 'Ponte Python Online' : 'Ponte Python Offline'}
+            {bridgeStatus?.online ? 'Servidor Oracle Online' : 'Servidor Oracle Offline'}
           </span>
         </div>
       </div>
@@ -321,7 +347,7 @@ export default function EspecialistaPecas() {
         {[
           { id: 'chat', label: 'Atendimento ao Vendedor', icon: Bot },
           { id: 'repositorio', label: `Repositório PDF & Catálogos (${docsRepo.length})`, icon: BookOpen },
-          { id: 'config', label: 'Configurar IA (NVIDIA Free · Web · n8n)', icon: Settings2 },
+          { id: 'config', label: 'Configurar IA (Gemini · NVIDIA · Web)', icon: Settings2 },
         ].map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -396,6 +422,19 @@ export default function EspecialistaPecas() {
                 >
                   <Globe size={11} /> Internet
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setCfgForm((p) => ({ ...p, usar_auxiliar_nvidia: !p.usar_auxiliar_nvidia }))}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-2 py-1 rounded-md border font-semibold transition-colors',
+                    cfgForm.usar_auxiliar_nvidia
+                      ? 'border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                  title="Ativa segunda opinião técnica da NVIDIA e consolida no Gemini Coordenador"
+                >
+                  <Sparkles size={11} /> Dupla Checagem (NVIDIA)
+                </button>
                 {mensagens.length > 1 && (
                   <button
                     type="button"
@@ -427,7 +466,7 @@ export default function EspecialistaPecas() {
                           <Bot size={12} /> Especialista · {m.segmento}
                         </span>
                         <div className="flex items-center gap-2">
-                          <span>{m.modelo}</span>
+                          <span>{labelProvedorIA(m.provedor, m.modelo)}</span>
                           <button
                             type="button"
                             onClick={() => {
@@ -511,7 +550,9 @@ export default function EspecialistaPecas() {
               {consultando && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/30 border rounded-xl px-3.5 py-2.5 w-fit">
                   <Loader2 size={14} className="animate-spin text-primary" />
-                  Consultando estoque, catálogos PDF, internet e IA especialista...
+                  {cfgForm.usar_auxiliar_nvidia
+                    ? 'Consultando auxiliar NVIDIA e consolidando no Gemini Coordenador...'
+                    : 'Consultando estoque, catálogos PDF, internet e Gemini Coordenador...'}
                 </div>
               )}
               <div ref={chatEndRef} />
@@ -793,9 +834,9 @@ export default function EspecialistaPecas() {
           <div className="lg:col-span-8 rounded-xl border bg-card p-5 shadow-sm space-y-4">
             <div className="border-b pb-3 flex items-center justify-between gap-2">
               <div>
-                <h2 className="font-bold text-sm">Conexão com API Gratuita NVIDIA NIM, Ponte Python e n8n</h2>
+                <h2 className="font-bold text-sm">Orquestração de IA (Gemini Coordenador · NVIDIA Auxiliar · Web · n8n)</h2>
                 <p className="text-xs text-muted-foreground">
-                  Conecte a chave gratuita da NVIDIA (`build.nvidia.com`) ou Gemini para responder aos vendedores.
+                  O <strong>Gemini</strong> coordena as respostas do balcão; a <strong>NVIDIA</strong> atua como auxiliar de dupla checagem e fallback automático.
                 </p>
               </div>
               <button
@@ -807,10 +848,10 @@ export default function EspecialistaPecas() {
                     const st = await testarPontePython(cfgForm.python_server_url);
                     setBridgeStatus(st);
                     toast({
-                      title: st.online ? 'Ponte Python conectada!' : 'Ponte Python offline',
+                      title: st.online ? 'Servidor Oracle conectado!' : 'Servidor Oracle offline',
                       description: st.online
-                        ? `pypdf: ${st.pypdf ? 'OK' : 'não'} · NVIDIA env: ${st.nvidiaConfigured ? 'OK' : 'usar chave da tela'}`
-                        : 'Para ativar localmente, execute: python agente_autopecas.py --serve',
+                        ? `Gemini: ${st.geminiConfigured ? 'OK' : 'pendente'} · NVIDIA: ${st.nvidiaConfigured ? 'OK' : 'pendente'} · pypdf: ${st.pypdf ? 'OK' : 'não'}`
+                        : 'Não foi possível alcançar o servidor configurado.',
                       variant: st.online ? 'default' : 'destructive',
                     });
                   } finally {
@@ -824,10 +865,22 @@ export default function EspecialistaPecas() {
               </button>
             </div>
 
+            {(bridgeStatus?.geminiConfigured || bridgeStatus?.nvidiaConfigured) && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+                <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <p className="font-semibold">Chaves protegidas diretamente no servidor</p>
+                  <p className="opacity-90 mt-0.5">
+                    Status atual: Gemini Coordenador <strong>{bridgeStatus.geminiConfigured ? 'ativo' : 'não configurado'}</strong> · NVIDIA Auxiliar <strong>{bridgeStatus.nvidiaConfigured ? 'ativo' : 'não configurado'}</strong>. Você não precisa digitar chaves no navegador.
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                  Provedor de IA Principal
+                  Modo de Orquestração
                 </label>
                 <select
                   disabled={!isAdmin}
@@ -835,14 +888,32 @@ export default function EspecialistaPecas() {
                   onChange={(e) => setCfgForm((p) => ({ ...p, provedor: e.target.value as 'nvidia' | 'gemini' }))}
                   className={inputClass}
                 >
-                  <option value="nvidia">NVIDIA NIM Free (Recomendado no início)</option>
-                  <option value="gemini">Google Gemini (SDK google-genai)</option>
+                  <option value="gemini">Gemini Coordenador + NVIDIA Auxiliar (Recomendado)</option>
+                  <option value="nvidia">NVIDIA NIM Principal + Gemini Fallback</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                  Modelo NVIDIA NIM Free
+                  Modelo Gemini (Coordenador)
+                </label>
+                <select
+                  disabled={!isAdmin}
+                  value={cfgForm.gemini_model}
+                  onChange={(e) => setCfgForm((p) => ({ ...p, gemini_model: e.target.value }))}
+                  className={inputClass}
+                >
+                  {GEMINI_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                  Modelo NVIDIA NIM (Auxiliar / Fallback)
                 </label>
                 <select
                   disabled={!isAdmin}
@@ -858,10 +929,37 @@ export default function EspecialistaPecas() {
                 </select>
               </div>
 
-              <div className="sm:col-span-2">
+              <div className="flex items-end pb-1">
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!isAdmin}
+                    checked={Boolean(cfgForm.usar_auxiliar_nvidia)}
+                    onChange={(e) => setCfgForm((p) => ({ ...p, usar_auxiliar_nvidia: e.target.checked }))}
+                    className="rounded border-border"
+                  />
+                  Ativar Dupla Checagem (NVIDIA) por padrão no chat
+                </label>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                  Chave Gemini API (Opcional · prefira configurar no servidor)
+                </label>
+                <input
+                  disabled={!isAdmin}
+                  type="password"
+                  value={cfgForm.gemini_api_key}
+                  onChange={(e) => setCfgForm((p) => ({ ...p, gemini_api_key: e.target.value }))}
+                  placeholder="Configurada via GEMINI_API_KEY no servidor"
+                  className={cn(inputClass, 'font-mono')}
+                />
+              </div>
+
+              <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[11px] font-semibold uppercase text-muted-foreground">
-                    Chave API Gratuita NVIDIA (nvapi-...)
+                    Chave NVIDIA API (Opcional · prefira no servidor)
                   </label>
                   <a
                     href="https://build.nvidia.com/"
@@ -869,7 +967,7 @@ export default function EspecialistaPecas() {
                     rel="noopener noreferrer"
                     className="text-[11px] text-primary hover:underline flex items-center gap-1"
                   >
-                    Obter chave grátis em build.nvidia.com <ExternalLink size={10} />
+                    build.nvidia.com <ExternalLink size={10} />
                   </a>
                 </div>
                 <div className="relative">
@@ -878,7 +976,7 @@ export default function EspecialistaPecas() {
                     type={showKey ? 'text' : 'password'}
                     value={cfgForm.nvidia_api_key}
                     onChange={(e) => setCfgForm((p) => ({ ...p, nvidia_api_key: e.target.value }))}
-                    placeholder="nvapi-xxxxxxxxxxxxxxxxxxxx"
+                    placeholder="Configurada via NVIDIA_API_KEY no servidor"
                     className={cn(inputClass, 'pr-9 font-mono')}
                   />
                   <button
@@ -893,13 +991,13 @@ export default function EspecialistaPecas() {
 
               <div>
                 <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                  URL Ponte Python Local (Extrator PDF + Busca Web)
+                  URL Servidor Python (Extrator PDF + Busca Web)
                 </label>
                 <input
                   disabled={!isAdmin}
                   value={cfgForm.python_server_url}
                   onChange={(e) => setCfgForm((p) => ({ ...p, python_server_url: e.target.value }))}
-                  placeholder="http://127.0.0.1:8765"
+                  placeholder="https://sefaz.129.159.53.238.nip.io"
                   className={cn(inputClass, 'font-mono')}
                 />
               </div>
@@ -913,32 +1011,6 @@ export default function EspecialistaPecas() {
                   value={cfgForm.n8n_webhook_url}
                   onChange={(e) => setCfgForm((p) => ({ ...p, n8n_webhook_url: e.target.value }))}
                   placeholder="https://seu-n8n.com/webhook/consulta-pecas"
-                  className={cn(inputClass, 'font-mono')}
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                  Chave Gemini API (Opcional / Reserva)
-                </label>
-                <input
-                  disabled={!isAdmin}
-                  type="password"
-                  value={cfgForm.gemini_api_key}
-                  onChange={(e) => setCfgForm((p) => ({ ...p, gemini_api_key: e.target.value }))}
-                  placeholder="AIza..."
-                  className={cn(inputClass, 'font-mono')}
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
-                  Modelo Gemini
-                </label>
-                <input
-                  disabled={!isAdmin}
-                  value={cfgForm.gemini_model}
-                  onChange={(e) => setCfgForm((p) => ({ ...p, gemini_model: e.target.value }))}
                   className={cn(inputClass, 'font-mono')}
                 />
               </div>

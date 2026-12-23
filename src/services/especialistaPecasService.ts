@@ -23,6 +23,7 @@ export interface ConfiguracaoEspecialistaIA {
   nvidia_model: string;
   gemini_api_key: string;
   gemini_model: string;
+  usar_auxiliar_nvidia?: boolean;
   python_server_url: string;
   usar_busca_web: boolean;
   usar_repositorio: boolean;
@@ -68,12 +69,19 @@ export interface MensagemEspecialista {
   segmento: SegmentoPeca;
   modelo?: string;
   provedor?: string;
+  auxiliar_utilizado?: boolean;
   aviso?: string;
   fontes_estoque?: ItemEstoqueEncontrado[];
   fontes_repositorio?: TrechoRepositorioEncontrado[];
   fontes_web?: FonteWebResultado[];
   created_at: string;
 }
+
+export const GEMINI_MODELS = [
+  { id: 'gemini-helium', label: 'Gemini Helium (Recomendado · Coordenador rápido)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Equilibrado)' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Alta capacidade técnica)' },
+];
 
 export const NVIDIA_MODELS = [
   { id: 'meta/llama-3.3-70b-instruct', label: 'Llama 3.3 70B Instruct (Recomendado · Grátis NVIDIA)' },
@@ -83,11 +91,12 @@ export const NVIDIA_MODELS = [
 ];
 
 export const DEFAULT_CONFIG_ESPECIALISTA: ConfiguracaoEspecialistaIA = {
-  provedor: 'nvidia',
+  provedor: 'gemini',
   nvidia_api_key: '',
   nvidia_model: 'meta/llama-3.3-70b-instruct',
   gemini_api_key: '',
-  gemini_model: 'gemini-4-hydrogen',
+  gemini_model: 'gemini-helium',
+  usar_auxiliar_nvidia: false,
   python_server_url: (import.meta.env?.VITE_SEFAZ_BRIDGE_URL || 'http://127.0.0.1:8765').replace(/\/+$/, ''),
   usar_busca_web: true,
   usar_repositorio: true,
@@ -260,6 +269,14 @@ export async function extrairTextoArquivo(
   };
 }
 
+function sanitizarConfigParaLocalStorage(cfg: ConfiguracaoEspecialistaIA): ConfiguracaoEspecialistaIA {
+  return {
+    ...cfg,
+    nvidia_api_key: '',
+    gemini_api_key: '',
+  };
+}
+
 export async function carregarConfigEspecialista(): Promise<ConfiguracaoEspecialistaIA> {
   try {
     const { data, error } = await (supabase as any)
@@ -272,7 +289,7 @@ export async function carregarConfigEspecialista(): Promise<ConfiguracaoEspecial
       const parsed = JSON.parse(data.valor);
       const merged = { ...DEFAULT_CONFIG_ESPECIALISTA, ...parsed };
       try {
-        localStorage.setItem(`pg_${KEY_CONFIG}`, JSON.stringify(merged));
+        localStorage.setItem(`pg_${KEY_CONFIG}`, JSON.stringify(sanitizarConfigParaLocalStorage(merged)));
       } catch {}
       return merged;
     }
@@ -280,7 +297,15 @@ export async function carregarConfigEspecialista(): Promise<ConfiguracaoEspecial
 
   try {
     const raw = localStorage.getItem(`pg_${KEY_CONFIG}`);
-    if (raw) return { ...DEFAULT_CONFIG_ESPECIALISTA, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_CONFIG_ESPECIALISTA,
+        ...parsed,
+        nvidia_api_key: '',
+        gemini_api_key: '',
+      };
+    }
   } catch {}
 
   return DEFAULT_CONFIG_ESPECIALISTA;
@@ -289,15 +314,15 @@ export async function carregarConfigEspecialista(): Promise<ConfiguracaoEspecial
 export async function salvarConfigEspecialista(
   cfg: ConfiguracaoEspecialistaIA,
 ): Promise<ConfiguracaoEspecialistaIA> {
-  const serialized = JSON.stringify(cfg);
+  const serializedDb = JSON.stringify(cfg);
   try {
-    localStorage.setItem(`pg_${KEY_CONFIG}`, serialized);
+    localStorage.setItem(`pg_${KEY_CONFIG}`, JSON.stringify(sanitizarConfigParaLocalStorage(cfg)));
   } catch {}
 
   const { error } = await (supabase as any).from('configuracoes').upsert(
     {
       chave: KEY_CONFIG,
-      valor: serialized,
+      valor: serializedDb,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'chave' },
@@ -463,6 +488,8 @@ export async function testarPontePython(pythonServerUrl: string): Promise<{
   online: boolean;
   pypdf?: boolean;
   nvidiaConfigured?: boolean;
+  geminiConfigured?: boolean;
+  provider?: string;
 }> {
   const baseUrl = (pythonServerUrl || '').trim().replace(/\/+$/, '');
   if (!baseUrl) return { online: false };
@@ -474,6 +501,8 @@ export async function testarPontePython(pythonServerUrl: string): Promise<{
       online: Boolean(data?.ok),
       pypdf: Boolean(data?.pypdf_available),
       nvidiaConfigured: Boolean(data?.nvidia_configured),
+      geminiConfigured: Boolean(data?.gemini_configured),
+      provider: typeof data?.provider === 'string' ? data.provider : undefined,
     };
   } catch {
     return { online: false };
@@ -502,12 +531,13 @@ export async function consultarEspecialistaIA(params: {
     historico: historico.slice(-6),
     repositorio_trechos: repositorio,
     fontes_estoque: estoque,
+    usar_auxiliar: Boolean(config.usar_auxiliar_nvidia),
     buscar_web: config.usar_busca_web,
     consultar_estoque: false,
     config,
   };
 
-  // 1. Tenta ponte Python local (mais rápida, inclui DuckDuckGo, pypdf, NVIDIA Free e Gemini)
+  // 1. Tenta ponte Python na Oracle (Gemini Coordenador + NVIDIA Auxiliar, DuckDuckGo e pypdf)
   const pyUrl = (config.python_server_url || '').trim().replace(/\/+$/, '');
   if (pyUrl) {
     try {
@@ -518,7 +548,7 @@ export async function consultarEspecialistaIA(params: {
           ...payloadBase,
           consultar_estoque: false,
         }),
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(45000),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -543,6 +573,7 @@ export async function consultarEspecialistaIA(params: {
             segmento,
             modelo: data.modelo,
             provedor: data.provedor,
+            auxiliar_utilizado: Boolean(data.auxiliar_utilizado),
             aviso: avisoFinal,
             fontes_estoque: estoque,
             fontes_repositorio: repositorio,
@@ -552,11 +583,11 @@ export async function consultarEspecialistaIA(params: {
         }
       }
     } catch {
-      // Ponte local desligada — tenta Edge Function do Supabase
+      // Ponte Oracle indisponível — tenta Edge Function do Supabase
     }
   }
 
-  // 2. Tenta Edge Function do Supabase (funciona em produção sem ponte local)
+  // 2. Tenta Edge Function do Supabase (reserva em nuvem com Gemini + NVIDIA)
   try {
     const { data, error } = await supabase.functions.invoke('especialista-autopecas', {
       body: payloadBase,
@@ -579,8 +610,9 @@ export async function consultarEspecialistaIA(params: {
         role: 'assistant',
         content: textoFinal,
         segmento,
-        modelo: data.modelo || 'edge-nvidia',
-        provedor: data.provedor || 'nvidia',
+        modelo: data.modelo || 'edge-gemini',
+        provedor: data.provedor || 'gemini',
+        auxiliar_utilizado: Boolean(data.auxiliar_utilizado),
         aviso: data.aviso,
         fontes_estoque: estoque,
         fontes_repositorio: repositorio,
@@ -593,9 +625,10 @@ export async function consultarEspecialistaIA(params: {
   }
 
   // 3. Fallback local estruturado (nunca deixa o vendedor na mão)
-  const aviso = config.nvidia_api_key
-    ? 'Ponte Python local offline e Edge Function ainda não implantada no Supabase. Rode `python agente_autopecas.py --serve` para usar a NVIDIA NIM Free agora.'
-    : 'Configure sua chave gratuita NVIDIA NIM na aba "Configurar IA" e rode `python agente_autopecas.py --serve` para ativar respostas completas com IA + busca na internet.';
+  const aviso =
+    config.gemini_api_key || config.nvidia_api_key
+      ? 'Servidor Oracle e Edge Function temporariamente indisponíveis. Exibindo dados diretos do estoque e catálogos.'
+      : 'Configure GEMINI_API_KEY e NVIDIA_API_KEY nos Secrets do Supabase e no servidor Oracle para ativar o Gemini Coordenador + NVIDIA Auxiliar.';
 
   return {
     id: crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`,

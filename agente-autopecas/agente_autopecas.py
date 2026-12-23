@@ -64,7 +64,14 @@ _RATE_BUCKETS: dict[str, list[float]] = {}
 _RATE_LOCK = threading.Lock()
 DEFAULT_NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL = "gemini-helium"
+
+AUXILIAR_NVIDIA_INSTRUCTION = """Você é o Especialista Técnico Auxiliar de Autopeças (segunda opinião para o Coordenador Gemini).
+Analise a consulta e os dados fornecidos e entregue, de forma objetiva em até ~250 palavras em português brasileiro:
+1) Códigos equivalentes adicionais (OEM e aftermarket confiáveis: Tecfil, Mann, Mahle, Fram, Bosch, Nakata, Cofap, Donaldson, Fleetguard, Racor, Wabco, Knorr, Riffel, DID etc.)
+2) Cortes de ano, motorização, câmbio, ABS, norma Euro ou nº de série/chassi relevantes
+3) Alertas críticos que mais causam devolução no balcão
+Regras: não invente estoque ou preço; sinalize claramente quando algum código depender de confirmação física ou nº de série."""
 
 SYSTEM_INSTRUCTION = """Você é o Especialista Sênior em Autopeças e Engenharia de Aplicação do sistema PULO DO GATO, auxiliando vendedores no balcão em tempo real.
 
@@ -351,6 +358,10 @@ def chamar_nvidia_nim(
     messages: list[dict[str, str]],
     api_key: str,
     model: str = DEFAULT_NVIDIA_MODEL,
+    *,
+    timeout: int = 45,
+    max_tokens: int = 1400,
+    temperature: float = 0.2,
 ) -> str:
     """Chama a API gratuita NVIDIA NIM (OpenAI-compatible)."""
     key = (api_key or "").strip()
@@ -367,11 +378,11 @@ def chamar_nvidia_nim(
         payload={
             "model": model or DEFAULT_NVIDIA_MODEL,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": temperature,
             "top_p": 0.9,
-            "max_tokens": 1400,
+            "max_tokens": max_tokens,
         },
-        timeout=45,
+        timeout=timeout,
     )
     choices = (data or {}).get("choices") or []
     if not choices:
@@ -380,11 +391,38 @@ def chamar_nvidia_nim(
     return content.strip() if isinstance(content, str) else str(content)
 
 
+def _chamar_auxiliar_nvidia(
+    pergunta: str,
+    contexto: str,
+    nvidia_key: str,
+    nvidia_model: str = DEFAULT_NVIDIA_MODEL,
+) -> str:
+    """Consulta o agente auxiliar NVIDIA para segunda opinião técnica sem derrubar o coordenador."""
+    if not (nvidia_key or "").strip():
+        return ""
+    msgs = [
+        {"role": "system", "content": AUXILIAR_NVIDIA_INSTRUCTION},
+        {"role": "user", "content": f"{contexto}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}".strip()},
+    ]
+    try:
+        return chamar_nvidia_nim(
+            msgs,
+            nvidia_key,
+            nvidia_model,
+            timeout=22,
+            max_tokens=700,
+            temperature=0.15,
+        )
+    except Exception:
+        return ""
+
+
 def chamar_gemini(
     pergunta: str,
     contexto: str,
     api_key: str,
     model: str = DEFAULT_GEMINI_MODEL,
+    historico: list[dict[str, str]] | None = None,
 ) -> str:
     """Chama o SDK oficial atual `google-genai` via Interactions API."""
     key = (api_key or "").strip()
@@ -392,12 +430,24 @@ def chamar_gemini(
         raise ValueError("GEMINI_API_KEY não configurada.")
     from google import genai
 
+    partes: list[str] = []
+    if historico:
+        linhas_hist: list[str] = []
+        for h in historico[-4:]:
+            papel = "Assistente" if h.get("role") == "assistant" else "Vendedor"
+            conteudo = str(h.get("content") or "").strip()
+            if conteudo:
+                linhas_hist.append(f"{papel}: {conteudo[:600]}")
+        if linhas_hist:
+            partes.append("[HISTÓRICO RECENTE]\n" + "\n".join(linhas_hist))
+    partes.append(contexto)
+    partes.append(f"[PERGUNTA DO VENDEDOR]\n{pergunta}".strip())
+
     client = genai.Client(api_key=key)
-    prompt = f"{contexto}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}".strip()
     interaction = client.interactions.create(
         model=model or DEFAULT_GEMINI_MODEL,
         system_instruction=SYSTEM_INSTRUCTION,
-        input=prompt,
+        input="\n\n".join(p for p in partes if p).strip(),
     )
     return (interaction.output_text or "").strip()
 
@@ -481,21 +531,26 @@ def responder_consulta(
     segmento: str = "Todos",
     historico: list[dict[str, str]] | None = None,
     repositorio_trechos: list[dict[str, Any]] | None = None,
+    fontes_estoque: list[dict[str, Any]] | None = None,
+    usar_auxiliar: bool = False,
     buscar_web: bool = True,
     consultar_estoque: bool = True,
     config_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Orquestra busca em estoque, repositórios PDF, internet e LLM (NVIDIA NIM Free ou Gemini)."""
+    """Orquestra busca em estoque, repositórios PDF, internet e IA (Gemini Coordenador + NVIDIA Auxiliar)."""
     cfg = config_override or {}
-    provedor = (cfg.get("provedor") or os.environ.get("AI_PROVIDER") or "nvidia").strip().lower()
+    provedor = (cfg.get("provedor") or os.environ.get("AI_PROVIDER") or "gemini").strip().lower()
     nvidia_key = (cfg.get("nvidia_api_key") or os.environ.get("NVIDIA_API_KEY") or "").strip()
     nvidia_model = (cfg.get("nvidia_model") or os.environ.get("NVIDIA_MODEL") or DEFAULT_NVIDIA_MODEL).strip()
     gemini_key = (cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
     gemini_model = (cfg.get("gemini_model") or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
     n8n_url = (cfg.get("n8n_webhook_url") or os.environ.get("N8N_WEBHOOK_URL") or "").strip()
+    ativar_auxiliar = bool(usar_auxiliar or cfg.get("usar_auxiliar_nvidia"))
 
     estoque_itens: list[dict[str, Any]] = []
-    if consultar_estoque:
+    if fontes_estoque is not None and isinstance(fontes_estoque, list):
+        estoque_itens = list(fontes_estoque)
+    elif consultar_estoque:
         est_res = buscar_estoque_supabase(
             pergunta,
             tipo_veiculo="" if segmento == "Todos" else segmento,
@@ -519,70 +574,186 @@ def responder_consulta(
     trechos = repositorio_trechos or []
     contexto = _montar_contexto(segmento, estoque_itens, trechos, web_itens, n8n_dados)
 
-    # Escolha do provedor com fallback elegante
-    if provedor == "nvidia" and nvidia_key:
+    def _montar_mensagens_nvidia(ctx: str) -> list[dict[str, str]]:
         msgs: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
         for h in (historico or [])[-6:]:
             role = "assistant" if h.get("role") == "assistant" else "user"
             if h.get("content"):
                 msgs.append({"role": role, "content": str(h["content"])})
-        msgs.append({"role": "user", "content": f"{contexto}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}"})
+        msgs.append({"role": "user", "content": f"{ctx}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}"})
+        return msgs
+
+    # Fluxo principal: Gemini Coordenador (+ NVIDIA Auxiliar opcional + fallback automático)
+    if provedor == "gemini":
+        if gemini_key:
+            parecer_auxiliar = ""
+            if ativar_auxiliar and nvidia_key:
+                parecer_auxiliar = _chamar_auxiliar_nvidia(pergunta, contexto, nvidia_key, nvidia_model)
+            contexto_coordenador = contexto
+            if parecer_auxiliar:
+                contexto_coordenador = (
+                    f"{contexto}\n\n"
+                    f"[PARECER AUXILIAR — NVIDIA NIM]\n{parecer_auxiliar}\n\n"
+                    "Instrução ao Coordenador: revise criticamente o parecer auxiliar acima, "
+                    "confirme ou descarte códigos duvidosos, cruze com [ESTOQUE PULO DO GATO] "
+                    "e entregue UMA resposta final consolidada."
+                )
+            try:
+                resposta = chamar_gemini(pergunta, contexto_coordenador, gemini_key, gemini_model, historico=historico)
+                aux_ok = bool(parecer_auxiliar)
+                modelo_label = (
+                    f"{gemini_model} + {nvidia_model.split('/')[-1]}" if aux_ok else gemini_model
+                )
+                return {
+                    "ok": True,
+                    "resposta": resposta,
+                    "provedor": "gemini+nvidia" if aux_ok else "gemini",
+                    "modelo": modelo_label,
+                    "auxiliar_utilizado": aux_ok,
+                    "fontes_estoque": estoque_itens,
+                    "fontes_repositorio": trechos,
+                    "fontes_web": web_itens,
+                }
+            except Exception as exc:
+                if nvidia_key:
+                    try:
+                        resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto), nvidia_key, nvidia_model)
+                        return {
+                            "ok": True,
+                            "resposta": resposta,
+                            "provedor": "nvidia",
+                            "modelo": nvidia_model,
+                            "auxiliar_utilizado": False,
+                            "fontes_estoque": estoque_itens,
+                            "fontes_repositorio": trechos,
+                            "fontes_web": web_itens,
+                            "aviso": "Gemini temporariamente indisponível; respondido automaticamente pelo auxiliar NVIDIA.",
+                        }
+                    except Exception as exc_nv:
+                        aviso = f"Gemini e NVIDIA indisponíveis ({type(exc).__name__} / {type(exc_nv).__name__})."
+                else:
+                    aviso = f"Erro ao chamar Gemini ({type(exc).__name__}). Exibindo dados diretos."
+                return {
+                    "ok": True,
+                    "resposta": _resposta_fallback_local(pergunta, segmento, estoque_itens, trechos, web_itens, aviso),
+                    "provedor": "local",
+                    "modelo": "fallback-local",
+                    "auxiliar_utilizado": False,
+                    "fontes_estoque": estoque_itens,
+                    "fontes_repositorio": trechos,
+                    "fontes_web": web_itens,
+                    "aviso": aviso,
+                }
+
+        if nvidia_key:
+            try:
+                resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto), nvidia_key, nvidia_model)
+                return {
+                    "ok": True,
+                    "resposta": resposta,
+                    "provedor": "nvidia",
+                    "modelo": nvidia_model,
+                    "auxiliar_utilizado": False,
+                    "fontes_estoque": estoque_itens,
+                    "fontes_repositorio": trechos,
+                    "fontes_web": web_itens,
+                    "aviso": "Chave Gemini ausente; respondido automaticamente pelo auxiliar NVIDIA.",
+                }
+            except Exception as exc:
+                aviso = f"Falha ao chamar NVIDIA NIM ({type(exc).__name__}). Exibindo dados diretos."
+                return {
+                    "ok": True,
+                    "resposta": _resposta_fallback_local(pergunta, segmento, estoque_itens, trechos, web_itens, aviso),
+                    "provedor": "local",
+                    "modelo": "fallback-local",
+                    "auxiliar_utilizado": False,
+                    "fontes_estoque": estoque_itens,
+                    "fontes_repositorio": trechos,
+                    "fontes_web": web_itens,
+                    "aviso": aviso,
+                }
+
+        aviso = (
+            "Nenhuma chave GEMINI_API_KEY ou NVIDIA_API_KEY configurada no servidor ainda. "
+            "Configure as chaves nas variáveis de ambiente do servidor Oracle e nos Secrets do Supabase."
+        )
+        return {
+            "ok": True,
+            "resposta": _resposta_fallback_local(pergunta, segmento, estoque_itens, trechos, web_itens, aviso),
+            "provedor": "local",
+            "modelo": "consulta-direta",
+            "auxiliar_utilizado": False,
+            "fontes_estoque": estoque_itens,
+            "fontes_repositorio": trechos,
+            "fontes_web": web_itens,
+            "aviso": aviso,
+        }
+
+    # Modo legado/explícito: NVIDIA principal + fallback para Gemini
+    if provedor == "nvidia" and nvidia_key:
         try:
-            resposta = chamar_nvidia_nim(msgs, nvidia_key, nvidia_model)
+            resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto), nvidia_key, nvidia_model)
             return {
                 "ok": True,
                 "resposta": resposta,
                 "provedor": "nvidia",
                 "modelo": nvidia_model,
+                "auxiliar_utilizado": False,
                 "fontes_estoque": estoque_itens,
                 "fontes_repositorio": trechos,
                 "fontes_web": web_itens,
             }
         except Exception as exc:
             if gemini_key:
-                resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model)
-                return {
-                    "ok": True,
-                    "resposta": resposta,
-                    "provedor": "gemini",
-                    "modelo": gemini_model,
-                    "fontes_estoque": estoque_itens,
-                    "fontes_repositorio": trechos,
-                    "fontes_web": web_itens,
-                    "aviso": f"NVIDIA NIM indisponível ({exc}); respondido via Gemini.",
-                }
+                try:
+                    resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model, historico=historico)
+                    return {
+                        "ok": True,
+                        "resposta": resposta,
+                        "provedor": "gemini",
+                        "modelo": gemini_model,
+                        "auxiliar_utilizado": False,
+                        "fontes_estoque": estoque_itens,
+                        "fontes_repositorio": trechos,
+                        "fontes_web": web_itens,
+                        "aviso": f"NVIDIA NIM indisponível ({type(exc).__name__}); respondido via Gemini.",
+                    }
+                except Exception:
+                    pass
             return {
                 "ok": True,
                 "resposta": _resposta_fallback_local(
                     pergunta, segmento, estoque_itens, trechos, web_itens,
-                    f"Falha ao chamar NVIDIA NIM ({exc}). Exibindo resultados diretos do estoque/catálogo/web.",
+                    f"Falha ao chamar NVIDIA NIM ({type(exc).__name__}). Exibindo resultados diretos do estoque/catálogo/web.",
                 ),
                 "provedor": "local",
                 "modelo": "fallback-local",
+                "auxiliar_utilizado": False,
                 "fontes_estoque": estoque_itens,
                 "fontes_repositorio": trechos,
                 "fontes_web": web_itens,
-                "aviso": str(exc),
+                "aviso": type(exc).__name__,
             }
 
     if gemini_key:
         try:
-            resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model)
+            resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model, historico=historico)
             return {
                 "ok": True,
                 "resposta": resposta,
                 "provedor": "gemini",
                 "modelo": gemini_model,
+                "auxiliar_utilizado": False,
                 "fontes_estoque": estoque_itens,
                 "fontes_repositorio": trechos,
                 "fontes_web": web_itens,
             }
         except Exception as exc:
-            aviso = f"Erro ao chamar Gemini ({exc}). Exibindo dados diretos."
+            aviso = f"Erro ao chamar Gemini ({type(exc).__name__}). Exibindo dados diretos."
     else:
         aviso = (
-            "Nenhuma chave NVIDIA_API_KEY ou GEMINI_API_KEY configurada ainda. "
-            "Configure sua chave gratuita da NVIDIA em Especialista IA -> Configurar IA ou no arquivo .env."
+            "Nenhuma chave GEMINI_API_KEY ou NVIDIA_API_KEY configurada ainda. "
+            "Configure as chaves nas variáveis de ambiente do servidor."
         )
 
     return {
@@ -590,6 +761,7 @@ def responder_consulta(
         "resposta": _resposta_fallback_local(pergunta, segmento, estoque_itens, trechos, web_itens, aviso),
         "provedor": "local",
         "modelo": "consulta-direta",
+        "auxiliar_utilizado": False,
         "fontes_estoque": estoque_itens,
         "fontes_repositorio": trechos,
         "fontes_web": web_itens,
@@ -747,7 +919,7 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                     200,
                     {
                         "ok": True,
-                        "provider": os.environ.get("AI_PROVIDER", "nvidia"),
+                        "provider": os.environ.get("AI_PROVIDER", "gemini"),
                         "nvidia_configured": bool(os.environ.get("NVIDIA_API_KEY")),
                         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
                         "pypdf_available": has_pypdf,
@@ -836,14 +1008,17 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                     if not pergunta:
                         self._send_json(400, {"ok": False, "erro": "Campo 'pergunta' é obrigatório."})
                         return
+                    cfg_req = payload.get("config") or {}
                     res = responder_consulta(
                         pergunta,
                         segmento=str(payload.get("segmento") or "Todos"),
                         historico=payload.get("historico") or [],
                         repositorio_trechos=payload.get("repositorio_trechos") or [],
+                        fontes_estoque=payload.get("fontes_estoque") if isinstance(payload.get("fontes_estoque"), list) else None,
+                        usar_auxiliar=bool(payload.get("usar_auxiliar") or cfg_req.get("usar_auxiliar_nvidia", False)),
                         buscar_web=bool(payload.get("buscar_web", True)),
                         consultar_estoque=bool(payload.get("consultar_estoque", True)),
-                        config_override=payload.get("config") or {},
+                        config_override=cfg_req,
                     )
                     self._send_json(200, res)
                 except Exception as exc:
