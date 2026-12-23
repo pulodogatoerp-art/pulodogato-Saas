@@ -56,9 +56,13 @@ export default function Login() {
   return (
     <div className="min-h-screen flex" style={{ background: 'hsl(var(--sidebar-background))' }}>
       {/* Left panel */}
-      <div className="hidden lg:flex flex-col justify-between w-[420px] flex-shrink-0 p-10 border-r" style={{ borderColor: 'hsl(var(--sidebar-border))' }}>
-        <div className="flex items-center gap-3">
-          <img src={logoPuloDoGato} alt="PULO DO GATO" className="h-24 w-auto object-contain rounded-xl" />
+      <div className="hidden lg:flex flex-col justify-between w-[460px] flex-shrink-0 p-10 border-r" style={{ borderColor: 'hsl(var(--sidebar-border))' }}>
+        <div className="flex justify-center pt-2">
+          <img
+            src={logoPuloDoGato}
+            alt="PULO DO GATO"
+            className="w-full max-w-[340px] h-auto object-contain rounded-2xl border border-primary/35 shadow-[0_0_40px_hsl(var(--primary)/0.22)]"
+          />
         </div>
         <div>
           <h2 className="text-3xl font-bold text-white leading-snug mb-4">
@@ -85,9 +89,11 @@ export default function Login() {
         <div className="w-full max-w-[400px]">
           {/* Mobile logo */}
           <div className="flex justify-center mb-8 lg:hidden">
-            <div className="flex items-center gap-3">
-          <img src={logoPuloDoGato} alt="PULO DO GATO" className="h-24 w-auto object-contain rounded-xl" />
-        </div>
+            <img
+              src={logoPuloDoGato}
+              alt="PULO DO GATO"
+              className="w-64 max-w-full h-auto object-contain rounded-2xl border border-primary/35 shadow-[0_0_30px_hsl(var(--primary)/0.2)]"
+            />
           </div>
 
           <div className="rounded-2xl border p-8" style={{ background: 'hsl(var(--sidebar-accent))', borderColor: 'hsl(var(--sidebar-border))' }}>

@@ -99,7 +99,11 @@ export default function ResetPassword() {
     <div className="min-h-screen flex items-center justify-center p-6" style={{ background: 'hsl(var(--sidebar-background))' }}>
       <div className="w-full max-w-[380px]">
         <div className="flex justify-center mb-8">
-          <img src={logoPuloDoGato} alt="PULO DO GATO" className="h-20 w-auto rounded-xl object-contain" />
+          <img
+            src={logoPuloDoGato}
+            alt="PULO DO GATO"
+            className="h-32 sm:h-36 w-auto rounded-2xl object-contain border border-primary/35 shadow-[0_0_30px_hsl(var(--primary)/0.2)]"
+          />
         </div>
         <div className="rounded-2xl border p-8" style={{ background: 'hsl(var(--sidebar-accent))', borderColor: 'hsl(var(--sidebar-border))' }}>
           <h1 className="text-xl font-bold text-white mb-1">Nova senha</h1>

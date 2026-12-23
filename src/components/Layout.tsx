@@ -71,21 +71,16 @@ export default function Layout({ children }: LayoutProps) {
   const SidebarContent = () => (
     <>
       {/* Logo */}
-      <div className="flex items-center gap-3 px-3 py-4 border-b border-sidebar-border">
+      <div className={cn('border-b border-sidebar-border', collapsed ? 'px-2 py-3 flex justify-center' : 'px-3 py-4 flex justify-center')}>
         <img
           src={logoPuloDoGato}
           alt="PULO DO GATO"
           className={cn(
-            'rounded-lg object-cover flex-shrink-0 border border-primary/30',
-            collapsed ? 'h-9 w-9' : 'h-11 w-14'
+            collapsed
+              ? 'h-10 w-10 rounded-lg object-cover border border-primary/40 mx-auto'
+              : 'w-full max-w-[196px] h-auto object-contain rounded-xl border border-primary/35 shadow-[0_0_24px_hsl(var(--primary)/0.18)]'
           )}
         />
-        {!collapsed && (
-          <div className="min-w-0">
-            <p className="font-black text-white text-sm leading-tight tracking-wide truncate">PULO DO GATO</p>
-            <p className="text-[11px] truncate" style={{ color: 'hsl(var(--sidebar-foreground))' }}>Gestão de Estoque</p>
-          </div>
-        )}
       </div>
 
       {/* Nav */}

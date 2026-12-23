@@ -62,7 +62,11 @@ export default function MfaChallengeScreen({ onVerified }: MfaChallengeScreenPro
     <div className="min-h-screen flex items-center justify-center p-6" style={{ background: 'hsl(var(--sidebar-background))' }}>
       <div className="w-full max-w-[400px]">
         <div className="flex justify-center mb-6">
-          <img src={logoPuloDoGato} alt="PULO DO GATO" className="h-20 w-auto object-contain rounded-xl" />
+          <img
+            src={logoPuloDoGato}
+            alt="PULO DO GATO"
+            className="h-32 sm:h-36 w-auto object-contain rounded-2xl border border-primary/35 shadow-[0_0_30px_hsl(var(--primary)/0.2)]"
+          />
         </div>
 
         <div className="rounded-2xl border p-8" style={{ background: 'hsl(var(--sidebar-accent))', borderColor: 'hsl(var(--sidebar-border))' }}>
