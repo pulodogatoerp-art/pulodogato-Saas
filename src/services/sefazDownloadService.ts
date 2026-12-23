@@ -513,7 +513,7 @@ function mergeNotasDFe(base: NotaRecebidaDFe[], novas: NotaRecebidaDFe[]): NotaR
 async function salvarCacheDFe(notas: NotaRecebidaDFe[], ultNSU: string, maxNSU: string, ultimaSync: string) {
   try {
     // Armazena apenas metadados leves no cache (XML bruto fica em `nfe_importadas.xml_raw`)
-    const leves = notas.slice(0, 150).map(({ xmlRaw: _omit, ...rest }) => rest);
+    const leves = notas.slice(0, 500).map(({ xmlRaw: _omit, ...rest }) => rest);
     await (supabase as any).from('configuracoes').upsert(
       [
         { chave: 'sefaz_dfe_cache_notas', valor: JSON.stringify(leves), updated_at: ultimaSync },
@@ -573,7 +573,7 @@ export async function consultarNotasEmitidasContraCnpj(params: {
       .select('*')
       .eq('tipo', 'entrada')
       .order('data_emissao', { ascending: false })
-      .limit(100),
+      .limit(500),
     (async () => {
       try {
         return await (supabase as any)
