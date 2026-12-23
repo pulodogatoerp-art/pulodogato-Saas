@@ -23,12 +23,17 @@ import {
   type ConfiguracaoEspecialistaIA,
   type DocumentoRepositorio,
   type MensagemEspecialista,
+  type ModoAuxiliarIA,
   type SegmentoPeca,
 } from '@/services/especialistaPecasService';
 
-function labelProvedorIA(provedor?: string, modelo?: string): string {
-  if (provedor === 'gemini+nvidia') return 'Gemini + NVIDIA Auxiliar';
-  if (provedor === 'gemini') return 'Gemini Coordenador';
+function labelProvedorIA(provedor?: string, modelo?: string, modoExecucao?: string): string {
+  if (provedor === 'gemini+nvidia') return 'Gemini Admin + NVIDIA Auxiliar';
+  if (provedor === 'gemini') {
+    return modoExecucao === 'economico'
+      ? 'Gemini Administrador (Econômico)'
+      : 'Gemini Administrador';
+  }
   if (provedor === 'nvidia') return 'NVIDIA Auxiliar (Fallback)';
   return modelo || 'sistema';
 }
@@ -148,7 +153,7 @@ export default function EspecialistaPecas() {
       queryClient.invalidateQueries({ queryKey: ['especialista-config'] });
       toast({
         title: 'Configurações do Especialista salvas!',
-        description: `Coordenador ativo: ${saved.provedor === 'gemini' ? 'Gemini Coordenador + NVIDIA Auxiliar' : 'NVIDIA NIM Principal'}`,
+        description: `Modo ativo: ${saved.provedor === 'gemini' ? 'Gemini Administrador + NVIDIA Auxiliar' : 'NVIDIA NIM Principal'}`,
       });
     },
     onError: (err: any) => {
@@ -313,7 +318,7 @@ export default function EspecialistaPecas() {
             )}
           >
             <Sparkles size={12} />
-            Gemini Coordenador
+            Gemini Administrador
           </span>
 
           <span
@@ -422,19 +427,28 @@ export default function EspecialistaPecas() {
                 >
                   <Globe size={11} /> Internet
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setCfgForm((p) => ({ ...p, usar_auxiliar_nvidia: !p.usar_auxiliar_nvidia }))}
+                <select
+                  value={cfgForm.modo_auxiliar || (cfgForm.usar_auxiliar_nvidia ? 'sempre' : 'auto')}
+                  onChange={(e) => {
+                    const modo = e.target.value as ModoAuxiliarIA;
+                    setCfgForm((p) => ({
+                      ...p,
+                      modo_auxiliar: modo,
+                      usar_auxiliar_nvidia: modo === 'sempre',
+                    }));
+                  }}
                   className={cn(
-                    'inline-flex items-center gap-1 px-2 py-1 rounded-md border font-semibold transition-colors',
-                    cfgForm.usar_auxiliar_nvidia
-                      ? 'border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300'
-                      : 'text-muted-foreground hover:text-foreground',
+                    'rounded-md border px-2 py-1 text-[11px] font-semibold bg-background cursor-pointer',
+                    (cfgForm.modo_auxiliar || 'auto') === 'auto' && 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400',
+                    cfgForm.modo_auxiliar === 'sempre' && 'border-violet-500/50 text-violet-700 dark:text-violet-300',
+                    cfgForm.modo_auxiliar === 'nunca' && 'border-border text-muted-foreground',
                   )}
-                  title="Ativa segunda opinião técnica da NVIDIA e consolida no Gemini Coordenador"
+                  title="Auto (Econômico): NVIDIA só entra quando agrega valor e digere Web/PDF sem duplicar tokens no Gemini"
                 >
-                  <Sparkles size={11} /> Dupla Checagem (NVIDIA)
-                </button>
+                  <option value="auto">Auto (Econômico)</option>
+                  <option value="sempre">Sempre Complementar</option>
+                  <option value="nunca">Só Administrador</option>
+                </select>
                 {mensagens.length > 1 && (
                   <button
                     type="button"
@@ -466,7 +480,9 @@ export default function EspecialistaPecas() {
                           <Bot size={12} /> Especialista · {m.segmento}
                         </span>
                         <div className="flex items-center gap-2">
-                          <span>{labelProvedorIA(m.provedor, m.modelo)}</span>
+                          <span title={m.motivo_roteamento || undefined}>
+                            {labelProvedorIA(m.provedor, m.modelo, m.modo_execucao)}
+                          </span>
                           <button
                             type="button"
                             onClick={() => {
@@ -550,9 +566,11 @@ export default function EspecialistaPecas() {
               {consultando && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/30 border rounded-xl px-3.5 py-2.5 w-fit">
                   <Loader2 size={14} className="animate-spin text-primary" />
-                  {cfgForm.usar_auxiliar_nvidia
-                    ? 'Consultando auxiliar NVIDIA e consolidando no Gemini Coordenador...'
-                    : 'Consultando estoque, catálogos PDF, internet e Gemini Coordenador...'}
+                  {cfgForm.modo_auxiliar === 'sempre'
+                    ? 'Consultando NVIDIA Auxiliar (boletim curto) e consolidando no Gemini Administrador...'
+                    : cfgForm.modo_auxiliar === 'nunca'
+                      ? 'Consultando somente Gemini Administrador (economia máxima)...'
+                      : 'Roteando em modo econômico (Gemini Administrador + NVIDIA Auxiliar quando necessário)...'}
                 </div>
               )}
               <div ref={chatEndRef} />
@@ -834,9 +852,9 @@ export default function EspecialistaPecas() {
           <div className="lg:col-span-8 rounded-xl border bg-card p-5 shadow-sm space-y-4">
             <div className="border-b pb-3 flex items-center justify-between gap-2">
               <div>
-                <h2 className="font-bold text-sm">Orquestração de IA (Gemini Coordenador · NVIDIA Auxiliar · Web · n8n)</h2>
+                <h2 className="font-bold text-sm">Orquestração Econômica (Gemini Administrador · NVIDIA Auxiliar)</h2>
                 <p className="text-xs text-muted-foreground">
-                  O <strong>Gemini</strong> coordena as respostas do balcão; a <strong>NVIDIA</strong> atua como auxiliar de dupla checagem e fallback automático.
+                  Em <strong>Auto (Econômico)</strong>, o <strong>NVIDIA Auxiliar</strong> só é acionado quando agrega valor e resume Web/PDF sem duplicar tokens no <strong>Gemini Administrador</strong>.
                 </p>
               </div>
               <button
@@ -871,7 +889,7 @@ export default function EspecialistaPecas() {
                 <div>
                   <p className="font-semibold">Chaves protegidas diretamente no servidor</p>
                   <p className="opacity-90 mt-0.5">
-                    Status atual: Gemini Coordenador <strong>{bridgeStatus.geminiConfigured ? 'ativo' : 'não configurado'}</strong> · NVIDIA Auxiliar <strong>{bridgeStatus.nvidiaConfigured ? 'ativo' : 'não configurado'}</strong>. Você não precisa digitar chaves no navegador.
+                    Status atual: Gemini Administrador <strong>{bridgeStatus.geminiConfigured ? 'ativo' : 'não configurado'}</strong> · NVIDIA Auxiliar <strong>{bridgeStatus.nvidiaConfigured ? 'ativo' : 'não configurado'}</strong>. Você não precisa digitar chaves no navegador.
                   </p>
                 </div>
               </div>
@@ -929,17 +947,27 @@ export default function EspecialistaPecas() {
                 </select>
               </div>
 
-              <div className="flex items-end pb-1">
-                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={!isAdmin}
-                    checked={Boolean(cfgForm.usar_auxiliar_nvidia)}
-                    onChange={(e) => setCfgForm((p) => ({ ...p, usar_auxiliar_nvidia: e.target.checked }))}
-                    className="rounded border-border"
-                  />
-                  Ativar Dupla Checagem (NVIDIA) por padrão no chat
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-muted-foreground mb-1">
+                  Modo do Auxiliar NVIDIA
                 </label>
+                <select
+                  disabled={!isAdmin}
+                  value={cfgForm.modo_auxiliar || (cfgForm.usar_auxiliar_nvidia ? 'sempre' : 'auto')}
+                  onChange={(e) => {
+                    const modo = e.target.value as ModoAuxiliarIA;
+                    setCfgForm((p) => ({
+                      ...p,
+                      modo_auxiliar: modo,
+                      usar_auxiliar_nvidia: modo === 'sempre',
+                    }));
+                  }}
+                  className={inputClass}
+                >
+                  <option value="auto">Auto — Econômico (Recomendado · menos tokens)</option>
+                  <option value="sempre">Sempre Complementar (Auxiliar + Admin)</option>
+                  <option value="nunca">Só Administrador (0 tokens no Auxiliar)</option>
+                </select>
               </div>
 
               <div>

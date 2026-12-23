@@ -98,10 +98,12 @@ class TestAgenteAutopecas(unittest.TestCase):
         fake_client.interactions.create.assert_called_once()
         kwargs = fake_client.interactions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], ag.DEFAULT_GEMINI_MODEL)
-        self.assertIn("EQUIPAMENTOS AGRÍCOLAS", kwargs["system_instruction"])
+        self.assertEqual(kwargs["store"], False)
+        self.assertEqual(kwargs["generation_config"], {"thinking_level": "low", "temperature": 0.2})
+        self.assertIn("Agrícola", kwargs["system_instruction"])
         self.assertEqual(out, "Filtro hidráulico John Deere AT308569.")
 
-    def test_responder_consulta_gemini_coordenador_com_estoque_recebido(self):
+    def test_responder_consulta_gemini_administrador_economico_com_estoque(self):
         estoque_front = [
             {
                 "nome": "FILTRO DE OLEO W712/75",
@@ -115,6 +117,7 @@ class TestAgenteAutopecas(unittest.TestCase):
         with (
             patch.object(ag, "buscar_estoque_supabase") as mock_supa,
             patch.object(ag, "buscar_internet_duckduckgo", return_value={"ok": True, "itens": []}),
+            patch.object(ag, "chamar_nvidia_nim") as mock_nv,
             patch.object(ag, "chamar_gemini", return_value="Use MANN W712/75 (4 un em estoque).") as mock_gem,
         ):
             res = ag.responder_consulta(
@@ -122,27 +125,36 @@ class TestAgenteAutopecas(unittest.TestCase):
                 segmento="Carro",
                 fontes_estoque=estoque_front,
                 consultar_estoque=False,
-                config_override={"provedor": "gemini", "gemini_api_key": "AQ.fake"},
+                modo_auxiliar="auto",
+                config_override={
+                    "provedor": "gemini",
+                    "gemini_api_key": "AQ.fake",
+                    "nvidia_api_key": "nvapi-fake",
+                },
             )
         mock_supa.assert_not_called()
+        mock_nv.assert_not_called()
         self.assertTrue(res["ok"])
         self.assertEqual(res["provedor"], "gemini")
-        self.assertEqual(res["modelo"], ag.DEFAULT_GEMINI_MODEL)
+        self.assertEqual(res["modo_execucao"], "economico")
         self.assertFalse(res["auxiliar_utilizado"])
-        self.assertEqual(len(res["fontes_estoque"]), 1)
         self.assertIn("W712/75", mock_gem.call_args[0][1])
 
-    def test_responder_consulta_gemini_coordenador_com_auxiliar_nvidia(self):
+    def test_responder_consulta_gemini_administrador_com_auxiliar_sem_duplicar_web(self):
+        estoque_front = [{"nome": "FILTRO OLEO", "codigo_fabrica": "LF16015", "estoque_total": 2, "preco_venda": 95}]
+        web_mock = {"ok": True, "itens": [{"titulo": "Catalogo Cummins", "url": "https://x.com", "resumo": "LF16015 = PSL339"}]}
         with (
             patch.object(ag, "buscar_estoque_supabase", return_value={"ok": True, "itens": []}),
-            patch.object(ag, "buscar_internet_duckduckgo", return_value={"ok": True, "itens": []}),
-            patch.object(ag, "chamar_nvidia_nim", return_value="Equivalente extra: Fleetguard LF16015 / Tecfil PSL339.") as mock_nv,
-            patch.object(ag, "chamar_gemini", return_value="Resposta consolidada pelo Coordenador Gemini.") as mock_gem,
+            patch.object(ag, "buscar_internet_duckduckgo", return_value=web_mock),
+            patch.object(ag, "chamar_nvidia_nim", return_value="Equiv: LF16015 / PSL339.") as mock_nv,
+            patch.object(ag, "chamar_gemini", return_value="Consolidado pelo Administrador Gemini.") as mock_gem,
         ):
             res = ag.responder_consulta(
-                "Filtro Cummins Euro 5",
+                "Equivalente filtro Cummins Euro 5",
                 segmento="Pesado",
-                usar_auxiliar=True,
+                fontes_estoque=estoque_front,
+                consultar_estoque=False,
+                modo_auxiliar="auto",
                 config_override={
                     "provedor": "gemini",
                     "gemini_api_key": "AQ.fake",
@@ -151,10 +163,17 @@ class TestAgenteAutopecas(unittest.TestCase):
             )
         mock_nv.assert_called_once()
         mock_gem.assert_called_once()
+        # Auxiliar NÃO recebeu estoque; Administrador NÃO recebeu bloco bruto [WEB]
+        prompt_aux = mock_nv.call_args[0][0][-1]["content"]
+        prompt_admin = mock_gem.call_args[0][1]
+        self.assertNotIn("[ESTOQUE]", prompt_aux)
+        self.assertIn("[WEB]", prompt_aux)
+        self.assertIn("[ESTOQUE]", prompt_admin)
+        self.assertIn("[BOLETIM AUXILIAR]", prompt_admin)
+        self.assertNotIn("[WEB]", prompt_admin)
         self.assertEqual(res["provedor"], "gemini+nvidia")
+        self.assertEqual(res["modo_execucao"], "complementar")
         self.assertTrue(res["auxiliar_utilizado"])
-        self.assertIn("PARECER AUXILIAR", mock_gem.call_args[0][1])
-        self.assertIn("LF16015", mock_gem.call_args[0][1])
 
     def test_responder_consulta_fallback_gemini_para_nvidia(self):
         with (
@@ -166,6 +185,7 @@ class TestAgenteAutopecas(unittest.TestCase):
             res = ag.responder_consulta(
                 "Pastilha Gol G6",
                 segmento="Carro",
+                modo_auxiliar="nunca",
                 config_override={
                     "provedor": "gemini",
                     "gemini_api_key": "AQ.fake",
@@ -174,6 +194,7 @@ class TestAgenteAutopecas(unittest.TestCase):
             )
         self.assertTrue(res["ok"])
         self.assertEqual(res["provedor"], "nvidia")
+        self.assertEqual(res["modo_execucao"], "fallback")
         self.assertFalse(res["auxiliar_utilizado"])
         self.assertIn("auxiliar NVIDIA", res.get("aviso", ""))
 

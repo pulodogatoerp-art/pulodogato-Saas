@@ -7,21 +7,50 @@ const DEFAULT_GEMINI_MODEL = "gemini-helium";
 const NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 const DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct";
 
-const SYSTEM_INSTRUCTION = `Você é o Especialista Sênior em Autopeças e Engenharia de Aplicação do sistema PULO DO GATO, auxiliando vendedores no balcão em tempo real.
-Domínio completo:
-1. CARROS (Linha Leve): motorização, 8V/16V, câmbio manual/automático/CVT, com/sem ar, tração 4x2/4x4, freios ABS e cortes de geração.
-2. MOTOS: cilindrada, carburada vs injeção, passo de corrente (428/520/525), óleo JASO MA/MA2 vs JASO MB, elétrica.
-3. CAMINHÕES (Linha Pesada & Diesel): Euro 3/5/6 (Arla 32), freio pneumático (APU/secador/cuíca), separador de água, Cummins/MWM/MB/Scania/Volvo/Iveco, tração e nº chassi.
-4. EQUIPAMENTOS AGRÍCOLAS: tratores, colheitadeiras, pulverizadores (John Deere, Massey, Valtra, New Holland, Case IH, Jacto, Stara); filtros primário+secundário, hidráulico, UTTO/TO-4, correias em Kevlar, rolamentos tripla vedação, cruzetas TDP e nº de série da máquina.
+const SYSTEM_INSTRUCTION = `Especialista Sênior de Autopeças PULO DO GATO (Carros, Motos, Caminhões/Diesel, Agrícola).
+Seja direto, técnico e econômico (máx. ~160 palavras em pt-BR de balcão).
+Domínio: Carro (motor/8V-16V/câmbio/ar/ABS/corte de ano), Moto (cc/carb-inj/passo corrente 428-520/JASO MA2-MB), Caminhão (Euro 3/5/6/Arla/pneumático APU/separador/chassi), Agrícola (filtros prim+sec/hidráulico/UTTO-TO4/Kevlar/TDP/nº série).
+Regras:
+- Estoque e preço SOMENTE de [ESTOQUE]; nunca invente.
+- Se houver [BOLETIM AUXILIAR], consolide e descarte códigos duvidosos.
+- Formato curto: 1) Peça/Aplicação 2) Estoque 3) Equivalentes/NCM 4) Conferência obrigatória.`;
 
-Regras: responda em português brasileiro prático de balcão; nunca invente estoque ou preço fora do bloco [ESTOQUE PULO DO GATO]; cite os trechos de [REPOSITÓRIO DE CATÁLOGOS / PDFS] e [PESQUISA NA INTERNET] quando presentes; entregue Peça & Aplicação, Estoque PULO DO GATO, Equivalências OEM/Aftermarket, NCM sugerido e Conferência Obrigatória.`;
+const AUXILIAR_NVIDIA_INSTRUCTION = `Auxiliar Técnico de Autopeças (relatório curto para o Administrador Gemini).
+Responda em no máximo 6 linhas telegráficas (pt-BR), sem repetir a pergunta e sem inventar estoque/preço:
+- Equivalentes OEM/aftermarket confiáveis (se aplicável)
+- Cortes de ano/motor/câmbio/ABS/Euro/nº série
+- 1 alerta crítico de devolução no balcão`;
 
-const AUXILIAR_NVIDIA_INSTRUCTION = `Você é o Especialista Técnico Auxiliar de Autopeças (segunda opinião para o Coordenador Gemini).
-Analise a consulta e os dados fornecidos e entregue, de forma objetiva em até ~250 palavras em português brasileiro:
-1) Códigos equivalentes adicionais (OEM e aftermarket confiáveis)
-2) Cortes de ano, motorização, câmbio, ABS, norma Euro ou nº de série/chassi relevantes
-3) Alertas críticos que mais causam devolução no balcão
-Regras: não invente estoque ou preço; sinalize claramente quando algum código depender de confirmação física ou nº de série.`;
+const TERMOS_AUXILIAR = [
+  "equivalente", "similar", "paralelo", "oem", "cross", "ncm",
+  "substitut", "compativel", "compatível", "codigo", "código",
+  "chassi", "euro", "tdp", "utto", "serie", "série", "corte",
+];
+
+function decidirAcionarAuxiliar(
+  pergunta: string,
+  segmento: string,
+  estoque: any[],
+  repositorio: any[],
+  webItens: any[],
+  modoAuxiliar: string,
+): { acionar: boolean; motivo: string } {
+  const modo = (modoAuxiliar || "auto").trim().toLowerCase();
+  if (modo === "sempre") return { acionar: true, motivo: "Modo Sempre Complementar ativado" };
+  if (modo === "nunca") return { acionar: false, motivo: "Modo somente Administrador (0 tokens no Auxiliar)" };
+  if (estoque.length === 0) return { acionar: true, motivo: "Sem item no estoque — Auxiliar levantou equivalências" };
+  if (segmento === "Pesado" || segmento === "Agrícola") {
+    return { acionar: true, motivo: "Linha técnica (Pesado/Agrícola) — análise complementar" };
+  }
+  if (repositorio.length > 0 || webItens.length >= 2) {
+    return { acionar: true, motivo: "Auxiliar resumiu Web/PDFs sem duplicar no Administrador" };
+  }
+  const qLow = pergunta.toLowerCase();
+  if (TERMOS_AUXILIAR.some((t) => qLow.includes(t))) {
+    return { acionar: true, motivo: "Consulta de equivalência/código — análise complementar" };
+  }
+  return { acionar: false, motivo: "Estoque localizado — somente Administrador Gemini (0 tokens no Auxiliar)" };
+}
 
 function stripTags(raw: string): string {
   return raw
@@ -68,6 +97,61 @@ async function searchDuckDuckGo(query: string, limit = 5) {
   }
 }
 
+function montarContexto(
+  segmento: string,
+  estoque: any[],
+  repositorio: any[],
+  webItens: Array<{ titulo: string; url: string; resumo: string }>,
+  n8nData: unknown,
+  opts: { incluirEstoque: boolean; incluirWebEPdfs: boolean },
+): string {
+  const blocos: string[] = [`[SEG]: ${segmento || "Todos"}`];
+
+  if (opts.incluirEstoque) {
+    if (estoque.length > 0) {
+      blocos.push(
+        "[ESTOQUE]\n" +
+          estoque
+            .slice(0, 5)
+            .map((p: any) => {
+              const ref = p.codigo_fabrica || p.codigo || "—";
+              const aplic = String(p.aplicacao || "—").slice(0, 80);
+              return `- ${p.nome}|${ref}|${p.marca || "—"}|${aplic}|Est:${p.estoque_total ?? 0}|R$${p.preco_venda ?? 0}`;
+            })
+            .join("\n"),
+      );
+    } else {
+      blocos.push("[ESTOQUE]\nSem item exato.");
+    }
+  }
+
+  if (opts.incluirWebEPdfs) {
+    if (repositorio.length > 0) {
+      blocos.push(
+        "[PDFS]\n" +
+          repositorio
+            .slice(0, 2)
+            .map((r: any) => `- [${r.titulo || "PDF"}]: ${String(r.trecho || "").slice(0, 320)}`)
+            .join("\n"),
+      );
+    }
+    if (webItens.length > 0) {
+      blocos.push(
+        "[WEB]\n" +
+          webItens
+            .slice(0, 3)
+            .map((w) => `- ${w.titulo.slice(0, 70)}: ${w.resumo.slice(0, 160)}`)
+            .join("\n"),
+      );
+    }
+    if (n8nData) {
+      blocos.push(`[N8N]\n${JSON.stringify(n8nData).slice(0, 600)}`);
+    }
+  }
+
+  return blocos.join("\n\n");
+}
+
 function extractGeminiText(data: any): string {
   if (!data || typeof data !== "object") return "";
   if (Array.isArray(data.steps)) {
@@ -106,19 +190,19 @@ async function chamarGemini(
   const partes: string[] = [];
   if (Array.isArray(historico) && historico.length > 0) {
     const linhasHist = historico
-      .slice(-4)
+      .slice(-2)
       .map((h: any) => {
-        const papel = h?.role === "assistant" ? "Assistente" : "Vendedor";
+        const papel = h?.role === "assistant" ? "A" : "V";
         const content = String(h?.content || "").trim();
-        return content ? `${papel}: ${content.slice(0, 600)}` : "";
+        return content ? `${papel}: ${content.slice(0, 220)}` : "";
       })
       .filter(Boolean);
     if (linhasHist.length > 0) {
-      partes.push(`[HISTÓRICO RECENTE]\n${linhasHist.join("\n")}`);
+      partes.push(`[HISTÓRICO]\n${linhasHist.join("\n")}`);
     }
   }
   partes.push(contexto);
-  partes.push(`[PERGUNTA DO VENDEDOR]\n${pergunta}`);
+  partes.push(`[PERGUNTA]\n${pergunta}`);
 
   const aiRes = await fetch(GEMINI_URL, {
     method: "POST",
@@ -130,6 +214,8 @@ async function chamarGemini(
       model: geminiModel || DEFAULT_GEMINI_MODEL,
       system_instruction: SYSTEM_INSTRUCTION,
       input: partes.join("\n\n"),
+      store: false,
+      generation_config: { thinking_level: "low", temperature: 0.2 },
     }),
     signal: AbortSignal.timeout(35000),
   });
@@ -159,9 +245,9 @@ async function chamarNvidia(
       model: nvidiaModel || DEFAULT_NVIDIA_MODEL,
       messages,
       temperature: opts?.temperature ?? 0.2,
-      max_tokens: opts?.maxTokens ?? 1400,
+      max_tokens: opts?.maxTokens ?? 900,
     }),
-    signal: AbortSignal.timeout(opts?.timeoutMs ?? 35000),
+    signal: AbortSignal.timeout(opts?.timeoutMs ?? 30000),
   });
 
   if (!aiRes.ok) {
@@ -204,7 +290,11 @@ serve(async (req) => {
     const historico = Array.isArray(body.historico) ? body.historico : [];
     const buscarWeb = body.buscar_web !== false;
     const cfg = body.config || {};
-    const ativarAuxiliar = Boolean(body.usar_auxiliar || cfg.usar_auxiliar_nvidia);
+    const modoAuxiliar = String(
+      body.modo_auxiliar ||
+        cfg.modo_auxiliar ||
+        (body.usar_auxiliar || cfg.usar_auxiliar_nvidia ? "sempre" : "auto"),
+    ).trim().toLowerCase();
 
     if (!pergunta) return jsonResp({ ok: false, erro: "Pergunta obrigatória" }, 400);
 
@@ -226,41 +316,10 @@ serve(async (req) => {
       } catch { /* optional */ }
     }
 
-    const blocos: string[] = [`[SEGMENTO SELECIONADO]: ${segmento}`];
-    if (estoque.length > 0) {
-      blocos.push(
-        "[ESTOQUE PULO DO GATO]\n" +
-          estoque
-            .slice(0, 10)
-            .map(
-              (p: any) =>
-                `- ${p.nome} | Cód: ${p.codigo_fabrica || p.codigo || "—"} | Marca: ${p.marca || "—"} | Aplicação: ${p.aplicacao || "—"} | Estoque: ${p.estoque_total ?? 0} un | Preço: R$ ${p.preco_venda ?? 0}`,
-            )
-            .join("\n"),
-      );
-    } else {
-      blocos.push("[ESTOQUE PULO DO GATO]\nNenhum item exato encontrado no catálogo atual.");
-    }
-
-    if (repositorio.length > 0) {
-      blocos.push(
-        "[REPOSITÓRIO DE CATÁLOGOS / PDFS]\n" +
-          repositorio.slice(0, 4).map((r: any) => `- [${r.titulo}]: ${r.trecho}`).join("\n"),
-      );
-    }
-
-    if (webItens.length > 0) {
-      blocos.push(
-        "[PESQUISA NA INTERNET]\n" +
-          webItens.map((w) => `- ${w.titulo} (${w.url}): ${w.resumo}`).join("\n"),
-      );
-    }
-
-    if (n8nData) {
-      blocos.push(`[RETORNO N8N]\n${JSON.stringify(n8nData).slice(0, 1500)}`);
-    }
-
-    const contextPrompt = blocos.join("\n\n");
+    const contextoCompleto = montarContexto(segmento, estoque, repositorio, webItens, n8nData, {
+      incluirEstoque: true,
+      incluirWebEPdfs: true,
+    });
     const provedor = String(cfg.provedor || Deno.env.get("AI_PROVIDER") || "gemini").trim().toLowerCase();
     const geminiKey = String(Deno.env.get("GEMINI_API_KEY") || cfg.gemini_api_key || "").trim();
     const geminiModel = String(cfg.gemini_model || Deno.env.get("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL).trim();
@@ -269,57 +328,76 @@ serve(async (req) => {
 
     const montarMensagensNvidia = (ctx: string) => [
       { role: "system", content: SYSTEM_INSTRUCTION },
-      ...historico.slice(-6).map((m: any) => ({
+      ...historico.slice(-2).map((m: any) => ({
         role: m.role === "assistant" ? "assistant" : "user",
-        content: String(m.content || ""),
+        content: String(m.content || "").slice(0, 220),
       })),
-      { role: "user", content: `${ctx}\n\n[PERGUNTA DO VENDEDOR]\n${pergunta}` },
+      { role: "user", content: `${ctx}\n\n[PERGUNTA]\n${pergunta}` },
     ];
 
-    // Fluxo principal: Gemini Coordenador (+ NVIDIA Auxiliar opcional + fallback automático)
+    // Fluxo principal: Gemini Administrador (+ NVIDIA Auxiliar complementar econômico + fallback)
     if (provedor === "gemini") {
       if (geminiKey) {
+        const { acionar, motivo } = decidirAcionarAuxiliar(
+          pergunta,
+          segmento,
+          estoque,
+          repositorio,
+          webItens,
+          modoAuxiliar,
+        );
         let parecerAuxiliar = "";
-        if (ativarAuxiliar && nvidiaKey) {
+        if (acionar && nvidiaKey) {
+          const contextoAux = montarContexto(segmento, estoque, repositorio, webItens, n8nData, {
+            incluirEstoque: false,
+            incluirWebEPdfs: true,
+          });
           try {
             parecerAuxiliar = await chamarNvidia(
               [
                 { role: "system", content: AUXILIAR_NVIDIA_INSTRUCTION },
-                { role: "user", content: `${contextPrompt}\n\n[PERGUNTA DO VENDEDOR]\n${pergunta}` },
+                { role: "user", content: `${contextoAux}\n\n[PERGUNTA]\n${pergunta}` },
               ],
               nvidiaKey,
               nvidiaModel,
-              { timeoutMs: 20000, maxTokens: 700, temperature: 0.15 },
+              { timeoutMs: 20000, maxTokens: 260, temperature: 0.15 },
             );
           } catch {
             parecerAuxiliar = "";
           }
         }
 
-        const contextoCoordenador = parecerAuxiliar
-          ? `${contextPrompt}\n\n[PARECER AUXILIAR — NVIDIA NIM]\n${parecerAuxiliar}\n\nInstrução ao Coordenador: revise criticamente o parecer auxiliar acima, confirme ou descarte códigos duvidosos, cruze com [ESTOQUE PULO DO GATO] e entregue UMA resposta final consolidada.`
-          : contextPrompt;
+        const contextoAdmin = parecerAuxiliar
+          ? `${montarContexto(segmento, estoque, repositorio, webItens, n8nData, {
+              incluirEstoque: true,
+              incluirWebEPdfs: false,
+            })}\n\n[BOLETIM AUXILIAR]\n${parecerAuxiliar}`
+          : contextoCompleto;
 
         try {
-          const resposta = await chamarGemini(pergunta, contextoCoordenador, geminiKey, geminiModel, historico);
+          const resposta = await chamarGemini(pergunta, contextoAdmin, geminiKey, geminiModel, historico);
           const auxOk = Boolean(parecerAuxiliar);
           return jsonResp({
             ok: true,
             provedor: auxOk ? "gemini+nvidia" : "gemini",
             modelo: auxOk ? `${geminiModel} + ${nvidiaModel.split("/").pop()}` : geminiModel,
             auxiliar_utilizado: auxOk,
+            modo_execucao: auxOk ? "complementar" : "economico",
+            motivo_roteamento: motivo,
             resposta,
             fontes_web: webItens,
           });
         } catch (errGem: any) {
           if (nvidiaKey) {
             try {
-              const resposta = await chamarNvidia(montarMensagensNvidia(contextPrompt), nvidiaKey, nvidiaModel);
+              const resposta = await chamarNvidia(montarMensagensNvidia(contextoCompleto), nvidiaKey, nvidiaModel);
               return jsonResp({
                 ok: true,
                 provedor: "nvidia",
                 modelo: nvidiaModel,
                 auxiliar_utilizado: false,
+                modo_execucao: "fallback",
+                motivo_roteamento: "Gemini indisponível — Auxiliar assumiu automaticamente",
                 resposta,
                 fontes_web: webItens,
                 aviso: "Gemini temporariamente indisponível; respondido automaticamente pelo auxiliar NVIDIA.",
@@ -330,6 +408,7 @@ serve(async (req) => {
                 provedor: "local",
                 modelo: "fallback-local",
                 auxiliar_utilizado: false,
+                modo_execucao: "local",
                 resposta: "",
                 fontes_web: webItens,
                 aviso: "Gemini e NVIDIA temporariamente indisponíveis. Exibindo dados diretos.",
@@ -341,6 +420,7 @@ serve(async (req) => {
             provedor: "local",
             modelo: "fallback-local",
             auxiliar_utilizado: false,
+            modo_execucao: "local",
             resposta: "",
             fontes_web: webItens,
             aviso: errGem?.message || "Falha temporária ao consultar Gemini.",
@@ -350,12 +430,14 @@ serve(async (req) => {
 
       if (nvidiaKey) {
         try {
-          const resposta = await chamarNvidia(montarMensagensNvidia(contextPrompt), nvidiaKey, nvidiaModel);
+          const resposta = await chamarNvidia(montarMensagensNvidia(contextoCompleto), nvidiaKey, nvidiaModel);
           return jsonResp({
             ok: true,
             provedor: "nvidia",
             modelo: nvidiaModel,
             auxiliar_utilizado: false,
+            modo_execucao: "fallback",
+            motivo_roteamento: "Chave Gemini ausente — Auxiliar assumiu automaticamente",
             resposta,
             fontes_web: webItens,
             aviso: "Chave Gemini ausente; respondido automaticamente pelo auxiliar NVIDIA.",
@@ -366,6 +448,7 @@ serve(async (req) => {
             provedor: "local",
             modelo: "fallback-local",
             auxiliar_utilizado: false,
+            modo_execucao: "local",
             resposta: "",
             fontes_web: webItens,
             aviso: "Falha ao consultar o auxiliar NVIDIA.",
@@ -378,6 +461,7 @@ serve(async (req) => {
         provedor: "local",
         modelo: "consulta-direta",
         auxiliar_utilizado: false,
+        modo_execucao: "local",
         resposta: "",
         fontes_web: webItens,
         aviso: "Nenhuma chave GEMINI_API_KEY ou NVIDIA_API_KEY configurada nos Secrets do servidor.",
@@ -387,24 +471,26 @@ serve(async (req) => {
     // Modo explícito NVIDIA principal + fallback Gemini
     if (nvidiaKey) {
       try {
-        const resposta = await chamarNvidia(montarMensagensNvidia(contextPrompt), nvidiaKey, nvidiaModel);
+        const resposta = await chamarNvidia(montarMensagensNvidia(contextoCompleto), nvidiaKey, nvidiaModel);
         return jsonResp({
           ok: true,
           provedor: "nvidia",
           modelo: nvidiaModel,
           auxiliar_utilizado: false,
+          modo_execucao: "manual-nvidia",
           resposta,
           fontes_web: webItens,
         });
       } catch {
         if (geminiKey) {
           try {
-            const resposta = await chamarGemini(pergunta, contextPrompt, geminiKey, geminiModel, historico);
+            const resposta = await chamarGemini(pergunta, contextoCompleto, geminiKey, geminiModel, historico);
             return jsonResp({
               ok: true,
               provedor: "gemini",
               modelo: geminiModel,
               auxiliar_utilizado: false,
+              modo_execucao: "fallback",
               resposta,
               fontes_web: webItens,
               aviso: "NVIDIA indisponível; respondido automaticamente pelo Gemini.",
@@ -418,12 +504,13 @@ serve(async (req) => {
 
     if (geminiKey) {
       try {
-        const resposta = await chamarGemini(pergunta, contextPrompt, geminiKey, geminiModel, historico);
+        const resposta = await chamarGemini(pergunta, contextoCompleto, geminiKey, geminiModel, historico);
         return jsonResp({
           ok: true,
           provedor: "gemini",
           modelo: geminiModel,
           auxiliar_utilizado: false,
+          modo_execucao: "economico",
           resposta,
           fontes_web: webItens,
         });
@@ -437,6 +524,7 @@ serve(async (req) => {
       provedor: "local",
       modelo: "consulta-direta",
       auxiliar_utilizado: false,
+      modo_execucao: "local",
       resposta: "",
       fontes_web: webItens,
       aviso: "Chaves de IA não configuradas nos Secrets do servidor.",

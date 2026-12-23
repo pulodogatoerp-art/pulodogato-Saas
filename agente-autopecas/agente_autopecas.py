@@ -66,32 +66,50 @@ DEFAULT_NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
 DEFAULT_GEMINI_MODEL = "gemini-helium"
 
-AUXILIAR_NVIDIA_INSTRUCTION = """Você é o Especialista Técnico Auxiliar de Autopeças (segunda opinião para o Coordenador Gemini).
-Analise a consulta e os dados fornecidos e entregue, de forma objetiva em até ~250 palavras em português brasileiro:
-1) Códigos equivalentes adicionais (OEM e aftermarket confiáveis: Tecfil, Mann, Mahle, Fram, Bosch, Nakata, Cofap, Donaldson, Fleetguard, Racor, Wabco, Knorr, Riffel, DID etc.)
-2) Cortes de ano, motorização, câmbio, ABS, norma Euro ou nº de série/chassi relevantes
-3) Alertas críticos que mais causam devolução no balcão
-Regras: não invente estoque ou preço; sinalize claramente quando algum código depender de confirmação física ou nº de série."""
+AUXILIAR_NVIDIA_INSTRUCTION = """Auxiliar Técnico de Autopeças (relatório curto para o Administrador Gemini).
+Responda em no máximo 6 linhas telegráficas (pt-BR), sem repetir a pergunta e sem inventar estoque/preço:
+- Equivalentes OEM/aftermarket confiáveis (se aplicável)
+- Cortes de ano/motor/câmbio/ABS/Euro/nº série
+- 1 alerta crítico de devolução no balcão"""
 
-SYSTEM_INSTRUCTION = """Você é o Especialista Sênior em Autopeças e Engenharia de Aplicação do sistema PULO DO GATO, auxiliando vendedores no balcão em tempo real.
+SYSTEM_INSTRUCTION = """Especialista Sênior de Autopeças PULO DO GATO (Carros, Motos, Caminhões/Diesel, Agrícola).
+Seja direto, técnico e econômico (máx. ~160 palavras em pt-BR de balcão).
+Domínio: Carro (motor/8V-16V/câmbio/ar/ABS/corte de ano), Moto (cc/carb-inj/passo corrente 428-520/JASO MA2-MB), Caminhão (Euro 3/5/6/Arla/pneumático APU/separador/chassi), Agrícola (filtros prim+sec/hidráulico/UTTO-TO4/Kevlar/TDP/nº série).
+Regras:
+- Estoque e preço SOMENTE de [ESTOQUE]; nunca invente.
+- Se houver [BOLETIM AUXILIAR], consolide e descarte códigos duvidosos.
+- Formato curto: 1) Peça/Aplicação 2) Estoque 3) Equivalentes/NCM 4) Conferência obrigatória."""
 
-Domínio técnico completo:
-1. CARROS (Linha Leve & Utilitários): motorização (EA111/EA211, Fire/Firefly, Ecotec, Sigma, Duratec), 8V/16V, câmbio manual/automático/CVT, com/sem ar-condicionado, tração 4x2/4x4, freios com/sem ABS e pontos de corte de geração/ano.
-2. MOTOS (Baixa, Média e Alta Cilindrada): cilindrada, carburada vs injeção eletrônica, partida elétrica/pedal, passo de transmissão (428H/520H/525, O-Ring/X-Ring), óleo JASO MA/MA2 (4T embreagem úmida) vs JASO MB (scooter CVT), elétrica (CDI/estator/retificador).
-3. CAMINHÕES (Linha Pesada & Diesel): motores Cummins, MWM, Mercedes-Benz, Scania, Volvo, Iveco/FPT; normas Euro 3 / Euro 5 (SCR/Arla 32) / Euro 6 (DPF + API CK-4); filtros separadores de água Racor/Fleetguard/Donaldson; freio pneumático (APU, secador de ar, cuíca, lona std/1X/2X), embreagem pesada, eixo/diferencial 4x2/6x2/6x4 e nº de chassi/motor.
-4. EQUIPAMENTOS AGRÍCOLAS (Tratores, Colheitadeiras, Pulverizadores e Implementos): John Deere, Massey Ferguson, Valtra, New Holland, Case IH, Jacto, Stara, Baldan, Caterpillar; filtros de ar primário+secundário, hidráulico sucção/retorno/alta pressão, óleo UTTO vs TO-4, correias agrícolas em Kevlar (C/2HB/3HB/5V), rolamentos de vedação tripla, cruzetas/TDP (540/1000 rpm) e bicos/vedações Viton. Sempre destaque a conferência do nº de série/chassi da máquina agrícola quando houver variação de série.
+_TERMOS_AUXILIAR = (
+    "equivalente", "similar", "paralelo", "oem", "cross", "ncm",
+    "substitut", "compativel", "compatível", "codigo", "código",
+    "chassi", "euro", "tdp", "utto", "serie", "série", "corte",
+)
 
-REGRAS ESTRITAS DE RESPOSTA PARA O VENDEDOR:
-- Responda em português brasileiro, de forma prática, direta e estruturada para uso no balcão.
-- Baseie estoque e preços EXCLUSIVAMENTE no bloco [ESTOQUE PULO DO GATO] recebido. Nunca invente estoque ou preço.
-- Quando houver trechos em [REPOSITÓRIO DE CATÁLOGOS / PDFS] ou [PESQUISA NA INTERNET], cite as referências encontradas.
-- Estruture sua resposta com:
-  1) Peça & Aplicação Resumida
-  2) Disponibilidade no Estoque PULO DO GATO (ou indique compra caso não conste)
-  3) Equivalências / Cross-Reference (OEM e marcas aftermarket confiáveis)
-  4) NCM sugerido (orientativo)
-  5) Conferência Obrigatória antes de faturar/enviar
-- Se faltarem dados críticos (ano de corte, motor, rosca, nº de série), aponte objetivamente para evitar devolução."""
+
+def _decidir_acionar_auxiliar(
+    pergunta: str,
+    segmento: str,
+    estoque_itens: list[dict[str, Any]],
+    trechos: list[dict[str, Any]],
+    web_itens: list[dict[str, Any]],
+    modo_auxiliar: str = "auto",
+) -> tuple[bool, str]:
+    modo = (modo_auxiliar or "auto").strip().lower()
+    if modo == "sempre":
+        return True, "Modo Sempre Complementar ativado"
+    if modo == "nunca":
+        return False, "Modo somente Administrador (0 tokens no Auxiliar)"
+    if not estoque_itens:
+        return True, "Sem item no estoque — Auxiliar levantou equivalências"
+    if segmento in ("Pesado", "Agrícola"):
+        return True, "Linha técnica (Pesado/Agrícola) — análise complementar"
+    if trechos or len(web_itens) >= 2:
+        return True, "Auxiliar resumiu Web/PDFs sem duplicar no Administrador"
+    q_low = (pergunta or "").lower()
+    if any(t in q_low for t in _TERMOS_AUXILIAR):
+        return True, "Consulta de equivalência/código — análise complementar"
+    return False, "Estoque localizado — somente Administrador Gemini (0 tokens no Auxiliar)"
 
 
 def load_env_files(start_dir: Path | None = None) -> None:
@@ -397,20 +415,20 @@ def _chamar_auxiliar_nvidia(
     nvidia_key: str,
     nvidia_model: str = DEFAULT_NVIDIA_MODEL,
 ) -> str:
-    """Consulta o agente auxiliar NVIDIA para segunda opinião técnica sem derrubar o coordenador."""
+    """Consulta o agente auxiliar NVIDIA (sem estoque/histórico) devolvendo boletim curto."""
     if not (nvidia_key or "").strip():
         return ""
     msgs = [
         {"role": "system", "content": AUXILIAR_NVIDIA_INSTRUCTION},
-        {"role": "user", "content": f"{contexto}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}".strip()},
+        {"role": "user", "content": f"{contexto}\n\n[PERGUNTA]\n{pergunta}".strip()},
     ]
     try:
         return chamar_nvidia_nim(
             msgs,
             nvidia_key,
             nvidia_model,
-            timeout=22,
-            max_tokens=700,
+            timeout=20,
+            max_tokens=260,
             temperature=0.15,
         )
     except Exception:
@@ -424,7 +442,7 @@ def chamar_gemini(
     model: str = DEFAULT_GEMINI_MODEL,
     historico: list[dict[str, str]] | None = None,
 ) -> str:
-    """Chama o SDK oficial atual `google-genai` via Interactions API."""
+    """Chama o SDK oficial atual `google-genai` via Interactions API em modo econômico."""
     key = (api_key or "").strip()
     if not key:
         raise ValueError("GEMINI_API_KEY não configurada.")
@@ -433,21 +451,23 @@ def chamar_gemini(
     partes: list[str] = []
     if historico:
         linhas_hist: list[str] = []
-        for h in historico[-4:]:
-            papel = "Assistente" if h.get("role") == "assistant" else "Vendedor"
+        for h in historico[-2:]:
+            papel = "A" if h.get("role") == "assistant" else "V"
             conteudo = str(h.get("content") or "").strip()
             if conteudo:
-                linhas_hist.append(f"{papel}: {conteudo[:600]}")
+                linhas_hist.append(f"{papel}: {conteudo[:220]}")
         if linhas_hist:
-            partes.append("[HISTÓRICO RECENTE]\n" + "\n".join(linhas_hist))
+            partes.append("[HISTÓRICO]\n" + "\n".join(linhas_hist))
     partes.append(contexto)
-    partes.append(f"[PERGUNTA DO VENDEDOR]\n{pergunta}".strip())
+    partes.append(f"[PERGUNTA]\n{pergunta}".strip())
 
     client = genai.Client(api_key=key)
     interaction = client.interactions.create(
         model=model or DEFAULT_GEMINI_MODEL,
         system_instruction=SYSTEM_INSTRUCTION,
         input="\n\n".join(p for p in partes if p).strip(),
+        store=False,
+        generation_config={"thinking_level": "low", "temperature": 0.2},
     )
     return (interaction.output_text or "").strip()
 
@@ -458,38 +478,43 @@ def _montar_contexto(
     repositorio_trechos: list[dict[str, Any]],
     web_itens: list[dict[str, Any]],
     n8n_dados: Any = None,
+    *,
+    incluir_estoque: bool = True,
+    incluir_web_e_pdfs: bool = True,
 ) -> str:
-    blocos: list[str] = [f"[SEGMENTO SELECIONADO]: {segmento or 'Todos'}"]
+    blocos: list[str] = [f"[SEG]: {segmento or 'Todos'}"]
 
-    if estoque_itens:
-        linhas = []
-        for p in estoque_itens[:10]:
-            linhas.append(
-                f"- {p.get('nome', '')} | Cód: {p.get('codigo_fabrica') or p.get('codigo') or '—'} | "
-                f"Marca: {p.get('marca') or '—'} | Aplicação: {p.get('aplicacao') or '—'} | "
-                f"Estoque: {p.get('estoque_total', 0)} un | Preço: R$ {p.get('preco_venda', 0)} | "
-                f"Loc: {p.get('localizacao') or '—'}"
-            )
-        blocos.append("[ESTOQUE PULO DO GATO]\n" + "\n".join(linhas))
-    else:
-        blocos.append("[ESTOQUE PULO DO GATO]\nNenhum item exato retornado para os termos consultados.")
+    if incluir_estoque:
+        if estoque_itens:
+            linhas = []
+            for p in estoque_itens[:5]:
+                ref = p.get("codigo_fabrica") or p.get("codigo") or "—"
+                aplic = str(p.get("aplicacao") or "—")[:80]
+                linhas.append(
+                    f"- {p.get('nome', '')}|{ref}|{p.get('marca') or '—'}|{aplic}|"
+                    f"Est:{p.get('estoque_total', 0)}|R${p.get('preco_venda', 0)}"
+                )
+            blocos.append("[ESTOQUE]\n" + "\n".join(linhas))
+        else:
+            blocos.append("[ESTOQUE]\nSem item exato.")
 
-    if repositorio_trechos:
-        linhas_rep = [
-            f"- [{r.get('titulo', 'Catálogo')} · {r.get('fabricante', '')}]: {r.get('trecho', '')}"
-            for r in repositorio_trechos[:4]
-        ]
-        blocos.append("[REPOSITÓRIO DE CATÁLOGOS / PDFS]\n" + "\n".join(linhas_rep))
+    if incluir_web_e_pdfs:
+        if repositorio_trechos:
+            linhas_rep = [
+                f"- [{r.get('titulo', 'PDF')}]: {str(r.get('trecho', ''))[:320]}"
+                for r in repositorio_trechos[:2]
+            ]
+            blocos.append("[PDFS]\n" + "\n".join(linhas_rep))
 
-    if web_itens:
-        linhas_web = [
-            f"- {w.get('titulo', '')} ({w.get('url', '')}): {w.get('resumo', '')}"
-            for w in web_itens[:5]
-        ]
-        blocos.append("[PESQUISA NA INTERNET]\n" + "\n".join(linhas_web))
+        if web_itens:
+            linhas_web = [
+                f"- {str(w.get('titulo', ''))[:70]}: {str(w.get('resumo', ''))[:160]}"
+                for w in web_itens[:3]
+            ]
+            blocos.append("[WEB]\n" + "\n".join(linhas_web))
 
-    if n8n_dados:
-        blocos.append(f"[RETORNO N8N / ACERVO EXTERNO]\n{json.dumps(n8n_dados, ensure_ascii=False)[:1500]}")
+        if n8n_dados:
+            blocos.append(f"[N8N]\n{json.dumps(n8n_dados, ensure_ascii=False)[:600]}")
 
     return "\n\n".join(blocos)
 
@@ -533,11 +558,12 @@ def responder_consulta(
     repositorio_trechos: list[dict[str, Any]] | None = None,
     fontes_estoque: list[dict[str, Any]] | None = None,
     usar_auxiliar: bool = False,
+    modo_auxiliar: str = "auto",
     buscar_web: bool = True,
     consultar_estoque: bool = True,
     config_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Orquestra busca em estoque, repositórios PDF, internet e IA (Gemini Coordenador + NVIDIA Auxiliar)."""
+    """Orquestra Gemini Administrador + NVIDIA Auxiliar complementar com mínimo de tokens."""
     cfg = config_override or {}
     provedor = (cfg.get("provedor") or os.environ.get("AI_PROVIDER") or "gemini").strip().lower()
     nvidia_key = (cfg.get("nvidia_api_key") or os.environ.get("NVIDIA_API_KEY") or "").strip()
@@ -545,7 +571,11 @@ def responder_consulta(
     gemini_key = (cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
     gemini_model = (cfg.get("gemini_model") or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
     n8n_url = (cfg.get("n8n_webhook_url") or os.environ.get("N8N_WEBHOOK_URL") or "").strip()
-    ativar_auxiliar = bool(usar_auxiliar or cfg.get("usar_auxiliar_nvidia"))
+    modo_efetivo = (
+        "sempre"
+        if (usar_auxiliar or cfg.get("usar_auxiliar_nvidia"))
+        else str(cfg.get("modo_auxiliar") or modo_auxiliar or "auto").strip().lower()
+    )
 
     estoque_itens: list[dict[str, Any]] = []
     if fontes_estoque is not None and isinstance(fontes_estoque, list):
@@ -572,34 +602,59 @@ def responder_consulta(
             n8n_dados = n8n_res.get("dados")
 
     trechos = repositorio_trechos or []
-    contexto = _montar_contexto(segmento, estoque_itens, trechos, web_itens, n8n_dados)
+    contexto_completo = _montar_contexto(segmento, estoque_itens, trechos, web_itens, n8n_dados)
 
     def _montar_mensagens_nvidia(ctx: str) -> list[dict[str, str]]:
         msgs: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
-        for h in (historico or [])[-6:]:
+        for h in (historico or [])[-2:]:
             role = "assistant" if h.get("role") == "assistant" else "user"
             if h.get("content"):
-                msgs.append({"role": role, "content": str(h["content"])})
-        msgs.append({"role": "user", "content": f"{ctx}\n\n[PERGUNTA DO VENDEDOR]\n{pergunta}"})
+                msgs.append({"role": role, "content": str(h["content"])[:220]})
+        msgs.append({"role": "user", "content": f"{ctx}\n\n[PERGUNTA]\n{pergunta}"})
         return msgs
 
-    # Fluxo principal: Gemini Coordenador (+ NVIDIA Auxiliar opcional + fallback automático)
+    # Fluxo principal: Gemini Administrador (+ NVIDIA Auxiliar complementar econômico + fallback)
     if provedor == "gemini":
         if gemini_key:
+            acionar_aux, motivo = _decidir_acionar_auxiliar(
+                pergunta, segmento, estoque_itens, trechos, web_itens, modo_efetivo
+            )
             parecer_auxiliar = ""
-            if ativar_auxiliar and nvidia_key:
-                parecer_auxiliar = _chamar_auxiliar_nvidia(pergunta, contexto, nvidia_key, nvidia_model)
-            contexto_coordenador = contexto
-            if parecer_auxiliar:
-                contexto_coordenador = (
-                    f"{contexto}\n\n"
-                    f"[PARECER AUXILIAR — NVIDIA NIM]\n{parecer_auxiliar}\n\n"
-                    "Instrução ao Coordenador: revise criticamente o parecer auxiliar acima, "
-                    "confirme ou descarte códigos duvidosos, cruze com [ESTOQUE PULO DO GATO] "
-                    "e entregue UMA resposta final consolidada."
+            if acionar_aux and nvidia_key:
+                # Auxiliar digere APENAS Web/PDF/N8N (sem estoque nem histórico)
+                contexto_aux = _montar_contexto(
+                    segmento,
+                    estoque_itens,
+                    trechos,
+                    web_itens,
+                    n8n_dados,
+                    incluir_estoque=False,
+                    incluir_web_e_pdfs=True,
                 )
+                parecer_auxiliar = _chamar_auxiliar_nvidia(pergunta, contexto_aux, nvidia_key, nvidia_model)
+
+            if parecer_auxiliar:
+                # Administrador recebe APENAS estoque + boletim do Auxiliar (zero duplicação de Web/PDF!)
+                contexto_admin = _montar_contexto(
+                    segmento,
+                    estoque_itens,
+                    trechos,
+                    web_itens,
+                    n8n_dados,
+                    incluir_estoque=True,
+                    incluir_web_e_pdfs=False,
+                )
+                contexto_admin = (
+                    f"{contexto_admin}\n\n"
+                    f"[BOLETIM AUXILIAR]\n{parecer_auxiliar}"
+                )
+                modo_execucao = "complementar"
+            else:
+                contexto_admin = contexto_completo
+                modo_execucao = "economico"
+
             try:
-                resposta = chamar_gemini(pergunta, contexto_coordenador, gemini_key, gemini_model, historico=historico)
+                resposta = chamar_gemini(pergunta, contexto_admin, gemini_key, gemini_model, historico=historico)
                 aux_ok = bool(parecer_auxiliar)
                 modelo_label = (
                     f"{gemini_model} + {nvidia_model.split('/')[-1]}" if aux_ok else gemini_model
@@ -610,6 +665,8 @@ def responder_consulta(
                     "provedor": "gemini+nvidia" if aux_ok else "gemini",
                     "modelo": modelo_label,
                     "auxiliar_utilizado": aux_ok,
+                    "modo_execucao": modo_execucao,
+                    "motivo_roteamento": motivo,
                     "fontes_estoque": estoque_itens,
                     "fontes_repositorio": trechos,
                     "fontes_web": web_itens,
@@ -617,13 +674,15 @@ def responder_consulta(
             except Exception as exc:
                 if nvidia_key:
                     try:
-                        resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto), nvidia_key, nvidia_model)
+                        resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto_completo), nvidia_key, nvidia_model)
                         return {
                             "ok": True,
                             "resposta": resposta,
                             "provedor": "nvidia",
                             "modelo": nvidia_model,
                             "auxiliar_utilizado": False,
+                            "modo_execucao": "fallback",
+                            "motivo_roteamento": "Gemini indisponível — Auxiliar assumiu automaticamente",
                             "fontes_estoque": estoque_itens,
                             "fontes_repositorio": trechos,
                             "fontes_web": web_itens,
@@ -639,6 +698,7 @@ def responder_consulta(
                     "provedor": "local",
                     "modelo": "fallback-local",
                     "auxiliar_utilizado": False,
+                    "modo_execucao": "local",
                     "fontes_estoque": estoque_itens,
                     "fontes_repositorio": trechos,
                     "fontes_web": web_itens,
@@ -647,13 +707,15 @@ def responder_consulta(
 
         if nvidia_key:
             try:
-                resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto), nvidia_key, nvidia_model)
+                resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto_completo), nvidia_key, nvidia_model)
                 return {
                     "ok": True,
                     "resposta": resposta,
                     "provedor": "nvidia",
                     "modelo": nvidia_model,
                     "auxiliar_utilizado": False,
+                    "modo_execucao": "fallback",
+                    "motivo_roteamento": "Chave Gemini ausente — Auxiliar assumiu automaticamente",
                     "fontes_estoque": estoque_itens,
                     "fontes_repositorio": trechos,
                     "fontes_web": web_itens,
@@ -667,6 +729,7 @@ def responder_consulta(
                     "provedor": "local",
                     "modelo": "fallback-local",
                     "auxiliar_utilizado": False,
+                    "modo_execucao": "local",
                     "fontes_estoque": estoque_itens,
                     "fontes_repositorio": trechos,
                     "fontes_web": web_itens,
@@ -683,6 +746,7 @@ def responder_consulta(
             "provedor": "local",
             "modelo": "consulta-direta",
             "auxiliar_utilizado": False,
+            "modo_execucao": "local",
             "fontes_estoque": estoque_itens,
             "fontes_repositorio": trechos,
             "fontes_web": web_itens,
@@ -692,13 +756,14 @@ def responder_consulta(
     # Modo legado/explícito: NVIDIA principal + fallback para Gemini
     if provedor == "nvidia" and nvidia_key:
         try:
-            resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto), nvidia_key, nvidia_model)
+            resposta = chamar_nvidia_nim(_montar_mensagens_nvidia(contexto_completo), nvidia_key, nvidia_model)
             return {
                 "ok": True,
                 "resposta": resposta,
                 "provedor": "nvidia",
                 "modelo": nvidia_model,
                 "auxiliar_utilizado": False,
+                "modo_execucao": "manual-nvidia",
                 "fontes_estoque": estoque_itens,
                 "fontes_repositorio": trechos,
                 "fontes_web": web_itens,
@@ -706,13 +771,14 @@ def responder_consulta(
         except Exception as exc:
             if gemini_key:
                 try:
-                    resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model, historico=historico)
+                    resposta = chamar_gemini(pergunta, contexto_completo, gemini_key, gemini_model, historico=historico)
                     return {
                         "ok": True,
                         "resposta": resposta,
                         "provedor": "gemini",
                         "modelo": gemini_model,
                         "auxiliar_utilizado": False,
+                        "modo_execucao": "fallback",
                         "fontes_estoque": estoque_itens,
                         "fontes_repositorio": trechos,
                         "fontes_web": web_itens,
@@ -729,6 +795,7 @@ def responder_consulta(
                 "provedor": "local",
                 "modelo": "fallback-local",
                 "auxiliar_utilizado": False,
+                "modo_execucao": "local",
                 "fontes_estoque": estoque_itens,
                 "fontes_repositorio": trechos,
                 "fontes_web": web_itens,
@@ -737,13 +804,14 @@ def responder_consulta(
 
     if gemini_key:
         try:
-            resposta = chamar_gemini(pergunta, contexto, gemini_key, gemini_model, historico=historico)
+            resposta = chamar_gemini(pergunta, contexto_completo, gemini_key, gemini_model, historico=historico)
             return {
                 "ok": True,
                 "resposta": resposta,
                 "provedor": "gemini",
                 "modelo": gemini_model,
                 "auxiliar_utilizado": False,
+                "modo_execucao": "economico",
                 "fontes_estoque": estoque_itens,
                 "fontes_repositorio": trechos,
                 "fontes_web": web_itens,
@@ -762,6 +830,7 @@ def responder_consulta(
         "provedor": "local",
         "modelo": "consulta-direta",
         "auxiliar_utilizado": False,
+        "modo_execucao": "local",
         "fontes_estoque": estoque_itens,
         "fontes_repositorio": trechos,
         "fontes_web": web_itens,
@@ -1009,13 +1078,18 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                         self._send_json(400, {"ok": False, "erro": "Campo 'pergunta' é obrigatório."})
                         return
                     cfg_req = payload.get("config") or {}
+                    modo_req = str(
+                        payload.get("modo_auxiliar")
+                        or cfg_req.get("modo_auxiliar")
+                        or ("sempre" if (payload.get("usar_auxiliar") or cfg_req.get("usar_auxiliar_nvidia")) else "auto")
+                    )
                     res = responder_consulta(
                         pergunta,
                         segmento=str(payload.get("segmento") or "Todos"),
                         historico=payload.get("historico") or [],
                         repositorio_trechos=payload.get("repositorio_trechos") or [],
                         fontes_estoque=payload.get("fontes_estoque") if isinstance(payload.get("fontes_estoque"), list) else None,
-                        usar_auxiliar=bool(payload.get("usar_auxiliar") or cfg_req.get("usar_auxiliar_nvidia", False)),
+                        modo_auxiliar=modo_req,
                         buscar_web=bool(payload.get("buscar_web", True)),
                         consultar_estoque=bool(payload.get("consultar_estoque", True)),
                         config_override=cfg_req,

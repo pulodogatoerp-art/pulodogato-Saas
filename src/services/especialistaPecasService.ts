@@ -2,6 +2,7 @@ import { supabase } from '@/integrations/supabase/client';
 
 export type SegmentoPeca = 'Todos' | 'Carro' | 'Moto' | 'Pesado' | 'Agrícola';
 export type ProvedorEspecialistaIA = 'nvidia' | 'gemini';
+export type ModoAuxiliarIA = 'auto' | 'sempre' | 'nunca';
 
 export interface DocumentoRepositorio {
   id: string;
@@ -23,6 +24,7 @@ export interface ConfiguracaoEspecialistaIA {
   nvidia_model: string;
   gemini_api_key: string;
   gemini_model: string;
+  modo_auxiliar?: ModoAuxiliarIA;
   usar_auxiliar_nvidia?: boolean;
   python_server_url: string;
   usar_busca_web: boolean;
@@ -70,6 +72,8 @@ export interface MensagemEspecialista {
   modelo?: string;
   provedor?: string;
   auxiliar_utilizado?: boolean;
+  modo_execucao?: string;
+  motivo_roteamento?: string;
   aviso?: string;
   fontes_estoque?: ItemEstoqueEncontrado[];
   fontes_repositorio?: TrechoRepositorioEncontrado[];
@@ -96,6 +100,7 @@ export const DEFAULT_CONFIG_ESPECIALISTA: ConfiguracaoEspecialistaIA = {
   nvidia_model: 'meta/llama-3.3-70b-instruct',
   gemini_api_key: '',
   gemini_model: 'gemini-helium',
+  modo_auxiliar: 'auto',
   usar_auxiliar_nvidia: false,
   python_server_url: (import.meta.env?.VITE_SEFAZ_BRIDGE_URL || 'http://127.0.0.1:8765').replace(/\/+$/, ''),
   usar_busca_web: true,
@@ -528,10 +533,11 @@ export async function consultarEspecialistaIA(params: {
   const payloadBase = {
     pergunta,
     segmento,
-    historico: historico.slice(-6),
+    historico: historico.slice(-2),
     repositorio_trechos: repositorio,
     fontes_estoque: estoque,
-    usar_auxiliar: Boolean(config.usar_auxiliar_nvidia),
+    modo_auxiliar: config.modo_auxiliar || (config.usar_auxiliar_nvidia ? 'sempre' : 'auto'),
+    usar_auxiliar: config.modo_auxiliar === 'sempre' || Boolean(config.usar_auxiliar_nvidia),
     buscar_web: config.usar_busca_web,
     consultar_estoque: false,
     config,
@@ -574,6 +580,8 @@ export async function consultarEspecialistaIA(params: {
             modelo: data.modelo,
             provedor: data.provedor,
             auxiliar_utilizado: Boolean(data.auxiliar_utilizado),
+            modo_execucao: data.modo_execucao,
+            motivo_roteamento: data.motivo_roteamento,
             aviso: avisoFinal,
             fontes_estoque: estoque,
             fontes_repositorio: repositorio,
@@ -613,6 +621,8 @@ export async function consultarEspecialistaIA(params: {
         modelo: data.modelo || 'edge-gemini',
         provedor: data.provedor || 'gemini',
         auxiliar_utilizado: Boolean(data.auxiliar_utilizado),
+        modo_execucao: data.modo_execucao,
+        motivo_roteamento: data.motivo_roteamento,
         aviso: data.aviso,
         fontes_estoque: estoque,
         fontes_repositorio: repositorio,
