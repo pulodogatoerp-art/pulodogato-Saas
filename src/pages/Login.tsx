@@ -56,32 +56,15 @@ export default function Login() {
   return (
     <div className="min-h-screen flex" style={{ background: 'hsl(var(--sidebar-background))' }}>
       {/* Left panel */}
-      <div className="hidden lg:flex flex-col justify-between w-[460px] flex-shrink-0 p-10 border-r" style={{ borderColor: 'hsl(var(--sidebar-border))' }}>
-        <div className="flex justify-center pt-2">
-          <img
-            src={logoPuloDoGato}
-            alt="PULO DO GATO"
-            className="w-full max-w-[340px] h-auto object-contain rounded-2xl border border-primary/35 shadow-[0_0_40px_hsl(var(--primary)/0.22)]"
-          />
-        </div>
-        <div>
-          <h2 className="text-3xl font-bold text-white leading-snug mb-4">
-            Gestão inteligente<br />de autopeças
-          </h2>
-          <p style={{ color: 'hsl(var(--sidebar-foreground))' }} className="text-sm leading-relaxed">
-            Controle de estoque, orçamentos, vendas e importação de NF-e em uma plataforma completa.
-          </p>
-        </div>
-        <div className="space-y-3">
-          {['Controle de estoque por lote FIFO', 'Importação automática de NF-e XML', 'Orçamentos e vendas integrados'].map(f => (
-            <div key={f} className="flex items-center gap-3">
-              <div className="h-5 w-5 rounded-full flex items-center justify-center flex-shrink-0" style={{ background: 'hsl(var(--primary) / 0.2)' }}>
-                <div className="h-2 w-2 rounded-full" style={{ background: 'hsl(var(--primary))' }} />
-              </div>
-              <span className="text-sm" style={{ color: 'hsl(var(--sidebar-foreground))' }}>{f}</span>
-            </div>
-          ))}
-        </div>
+      <div
+        className="hidden lg:flex w-[48%] xl:w-[50%] flex-shrink-0 items-center justify-center bg-black border-r p-4"
+        style={{ borderColor: 'hsl(var(--sidebar-border))' }}
+      >
+        <img
+          src={logoPuloDoGato}
+          alt="PULO DO GATO"
+          className="w-full h-full max-h-[92vh] object-contain"
+        />
       </div>
 
       {/* Right panel */}
