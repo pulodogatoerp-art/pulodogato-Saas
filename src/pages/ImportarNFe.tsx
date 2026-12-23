@@ -20,6 +20,7 @@ import EtiquetaTransporteModal, { type EtiquetaTransporteProps } from '@/compone
 import { getAllVendaNFeRecords, type NFeResultado, type NFeVendaData } from '@/services/nfeService';
 import {
   construirDocumentoParaImpressao,
+  resolverStatusNotaEntrada,
   unificarHistoricoFiscal,
   type CategoriaDocumentoFiscal,
   type DocumentoFiscalHistorico,
@@ -91,7 +92,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const [xmlsEmMemoria, setXmlsEmMemoria] = useState<Record<string, string>>({});
   const [selecionadasDFe, setSelecionadasDFe] = useState<Set<string>>(() => new Set());
   const [filtroDFe, setFiltroDFe] = useState('');
-  const [filtroStatusDFe, setFiltroStatusDFe] = useState<'todas' | 'pendentes' | 'importadas'>('todas');
+  const [filtroStatusDFe, setFiltroStatusDFe] = useState<'todas' | 'pendentes' | 'baixadas' | 'feitas'>('todas');
   const [manifestarCienciaLote, setManifestarCienciaLote] = useState(true);
   const [lancarBoletosLote, setLancarBoletosLote] = useState(true);
   const [processandoLote, setProcessandoLote] = useState<{
@@ -195,10 +196,68 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   const tokenFocus = config?.['nfe_focus_token'] || '';
   const ambienteSefaz = (config?.['nfe_ambiente'] || 'producao') as 'homologacao' | 'producao';
 
+  const nfeImportadasPorChave = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const row of historicoBruto?.nfeRows ?? []) {
+      const ch = String(row.chave_acesso || '').replace(/\D/g, '');
+      if (ch.length !== 44) continue;
+      const prev = map.get(ch);
+      if (!prev) {
+        map.set(ch, row);
+        continue;
+      }
+      // Prioriza status mais avançado: processada/cancelada > baixada
+      const prevScore = prev.status === 'cancelada' ? 3 : prev.status === 'processada' ? 2 : 1;
+      const nextScore = row.status === 'cancelada' ? 3 : row.status === 'processada' ? 2 : 1;
+      if (nextScore >= prevScore) {
+        map.set(ch, { ...prev, ...row, xml_raw: row.xml_raw || prev.xml_raw });
+      }
+    }
+    return map;
+  }, [historicoBruto]);
+
+  const obterStatusNotaDFe = (n: NotaRecebidaDFe) => {
+    const ch = String(n.chaveAcesso || '').replace(/\D/g, '');
+    const rowBanco = nfeImportadasPorChave.get(ch);
+    const temXml = Boolean(
+      n.temXmlCompleto ||
+        n.temXmlLocal ||
+        n.baixadaNoBanco ||
+        xmlsEmMemoria[ch] ||
+        (rowBanco?.xml_raw && rowBanco.xml_raw.includes('<infNFe')),
+    );
+    return resolverStatusNotaEntrada({
+      statusBanco: rowBanco?.status,
+      statusDFe: n.status,
+      importadaNoEstoque: Boolean(n.importadaNoEstoque),
+      temXml,
+      xmlRaw: xmlsEmMemoria[ch] || rowBanco?.xml_raw || n.xmlRaw,
+      numero: n.numero || rowBanco?.numero,
+      dataEmissao: n.dataEmissao || rowBanco?.data_emissao,
+    });
+  };
+
   // Decodificação em tempo real da chave digitada
   const chaveInfo = useMemo(() => {
     return decodificarChaveAcesso(chaveInput);
   }, [chaveInput]);
+
+  const statusChaveDigitada = useMemo(() => {
+    const ch = chaveInput.replace(/\D/g, '');
+    if (ch.length !== 44) return null;
+    const rowBanco = nfeImportadasPorChave.get(ch);
+    const itemDFe = listaDFe.find((n) => String(n.chaveAcesso || '').replace(/\D/g, '') === ch);
+    const xmlLocal = xmlsEmMemoria[ch] || rowBanco?.xml_raw || itemDFe?.xmlRaw;
+    return resolverStatusNotaEntrada({
+      statusBanco: rowBanco?.status,
+      statusDFe: itemDFe?.status,
+      importadaNoEstoque: Boolean(itemDFe?.importadaNoEstoque),
+      temXml: Boolean(itemDFe?.temXmlCompleto || itemDFe?.temXmlLocal || itemDFe?.baixadaNoBanco),
+      xmlRaw: xmlLocal,
+      numero: rowBanco?.numero || itemDFe?.numero,
+      dataEmissao: rowBanco?.data_emissao || itemDFe?.dataEmissao,
+    });
+  }, [chaveInput, nfeImportadasPorChave, listaDFe, xmlsEmMemoria]);
 
   // Carrega / sincroniza lista de notas emitidas contra o CNPJ na aba dfe_cnpj
   const carregarNotasDFe = async (opcoes?: { forcarSefaz?: boolean; reiniciarNsu?: boolean; ultNSU?: string }) => {
@@ -286,9 +345,10 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       return;
     }
 
-    const xmlEmCacheMemoria = xmlsEmMemoria[chaveParaBuscar];
-    if (xmlEmCacheMemoria && xmlEmCacheMemoria.includes('<infNFe')) {
-      const data = carregarXmlParaPreview(xmlEmCacheMemoria);
+    const xmlEmCache = xmlsEmMemoria[chaveParaBuscar] || nfeImportadasPorChave.get(chaveParaBuscar)?.xml_raw;
+    if (xmlEmCache && xmlEmCache.includes('<infNFe')) {
+      setXmlsEmMemoria(prev => (prev[chaveParaBuscar] ? prev : { ...prev, [chaveParaBuscar]: xmlEmCache }));
+      const data = carregarXmlParaPreview(xmlEmCache);
       toast({
         title: 'XML carregado instantaneamente!',
         description: `Nota Nº ${data.numero} emitida por ${data.emitenteNome} pronta para conferência.`,
@@ -311,11 +371,31 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       });
 
       setXmlsEmMemoria(prev => ({ ...prev, [chaveParaBuscar]: xmlRetornado }));
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        await salvarXmlBaixadoNoBanco(xmlRetornado, user?.id);
+        queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
+      } catch (saveErr) {
+        console.warn('Falha não bloqueante ao marcar XML como baixado:', saveErr);
+      }
+      setListaDFe(prev =>
+        prev.map(item =>
+          item.chaveAcesso === chaveParaBuscar
+            ? {
+                ...item,
+                temXmlCompleto: true,
+                temXmlLocal: true,
+                baixadaNoBanco: true,
+                xmlRaw: xmlRetornado,
+              }
+            : item,
+        ),
+      );
       const data = carregarXmlParaPreview(xmlRetornado);
 
       toast({
         title: 'NF-e Baixada com Sucesso!',
-        description: `Nota Nº ${data.numero} emitida por ${data.emitenteNome} carregada para conferência.`,
+        description: `Nota Nº ${data.numero} emitida por ${data.emitenteNome} marcada como Baixado e carregada para conferência.`,
       });
     } catch (err: any) {
       setErroSefaz(err.message);
@@ -1059,6 +1139,20 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       queryClient.invalidateQueries({ queryKey: ['lotes'] });
       queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
 
+      setListaDFe(prev =>
+        prev.map(item =>
+          item.chaveAcesso === nfeData.chaveAcesso
+            ? {
+                ...item,
+                importadaNoEstoque: true,
+                baixadaNoBanco: true,
+                temXmlCompleto: true,
+                temXmlLocal: true,
+              }
+            : item,
+        ),
+      );
+
       setImportedCount(res.processados);
       setStatus('done');
       if (res.falhasItens.length > 0) {
@@ -1091,11 +1185,26 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     URL.revokeObjectURL(url);
   };
 
+  const contadoresDFe = useMemo(() => {
+    let pendentes = 0;
+    let baixadas = 0;
+    let feitas = 0;
+    for (const n of listaDFe) {
+      const st = obterStatusNotaDFe(n).status;
+      if (st === 'feito') feitas++;
+      else if (st === 'baixado') baixadas++;
+      else if (st === 'pendente') pendentes++;
+    }
+    return { todas: listaDFe.length, pendentes, baixadas, feitas };
+  }, [listaDFe, nfeImportadasPorChave, xmlsEmMemoria]);
+
   const listaDFeFiltrada = useMemo(() => {
     const q = filtroDFe.trim().toLowerCase();
     return listaDFe.filter((n) => {
-      if (filtroStatusDFe === 'pendentes' && n.importadaNoEstoque) return false;
-      if (filtroStatusDFe === 'importadas' && !n.importadaNoEstoque) return false;
+      const st = obterStatusNotaDFe(n).status;
+      if (filtroStatusDFe === 'pendentes' && st !== 'pendente') return false;
+      if (filtroStatusDFe === 'baixadas' && st !== 'baixado') return false;
+      if (filtroStatusDFe === 'feitas' && st !== 'feito') return false;
       if (!q) return true;
       return (
         (n.numero || '').toLowerCase().includes(q) ||
@@ -1104,7 +1213,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
         (n.chaveAcesso || '').toLowerCase().includes(q)
       );
     });
-  }, [listaDFe, filtroDFe, filtroStatusDFe]);
+  }, [listaDFe, filtroDFe, filtroStatusDFe, nfeImportadasPorChave, xmlsEmMemoria]);
 
   const toggleSelecionadaDFe = (chave: string) => {
     setSelecionadasDFe(prev => {
@@ -1130,7 +1239,10 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
   };
 
   const selecionarPendentesDFe = () => {
-    const pendentes = listaDFeFiltrada.filter(n => !n.importadaNoEstoque && n.status !== 'cancelada');
+    const pendentes = listaDFeFiltrada.filter(n => {
+      const st = obterStatusNotaDFe(n).status;
+      return st !== 'feito' && st !== 'cancelada';
+    });
     setSelecionadasDFe(new Set(pendentes.map(n => n.chaveAcesso)));
   };
 
@@ -1673,6 +1785,47 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                     </div>
                   )}
 
+                  {statusChaveDigitada && (statusChaveDigitada.status === 'feito' || statusChaveDigitada.status === 'baixado') && (
+                    <div
+                      className={cn(
+                        'rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs animate-fade-in',
+                        statusChaveDigitada.status === 'feito'
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                          : 'border-blue-500/40 bg-blue-500/10 text-blue-800 dark:text-blue-300',
+                      )}
+                    >
+                      <div className="flex items-center gap-2 font-bold">
+                        {statusChaveDigitada.status === 'feito' ? (
+                          <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                        ) : (
+                          <DownloadCloud size={16} className="text-blue-600 shrink-0" />
+                        )}
+                        <span>
+                          {statusChaveDigitada.status === 'feito'
+                            ? '✓ FEITO — Esta nota já foi baixada e lançada no estoque'
+                            : '↓ BAIXADO — XML já salvo no sistema (falta dar entrada no estoque)'}
+                        </span>
+                      </div>
+                      {statusChaveDigitada.status === 'feito' ? (
+                        <button
+                          type="button"
+                          onClick={() => setTabPrincipal('historico')}
+                          className="px-3 py-1 rounded-md border border-emerald-500/40 bg-background font-semibold hover:bg-emerald-500/10"
+                        >
+                          Ver no Histórico
+                        </button>
+                      ) : statusChaveDigitada.xmlRaw && statusChaveDigitada.xmlRaw.includes('<infNFe') ? (
+                        <button
+                          type="button"
+                          onClick={() => carregarXmlParaPreview(statusChaveDigitada.xmlRaw!)}
+                          className="px-3 py-1 rounded-md border border-blue-500/40 bg-background font-semibold hover:bg-blue-500/10"
+                        >
+                          Abrir XML Baixado
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => handleBaixarPorChave()}
@@ -1810,9 +1963,10 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       {([
-                        { id: 'todas', label: `Todas (${listaDFe.length})` },
-                        { id: 'pendentes', label: `Pendentes (${listaDFe.filter(n => !n.importadaNoEstoque).length})` },
-                        { id: 'importadas', label: `Importadas (${listaDFe.filter(n => n.importadaNoEstoque).length})` },
+                        { id: 'todas', label: `Todas (${contadoresDFe.todas})` },
+                        { id: 'pendentes', label: `Pendentes (${contadoresDFe.pendentes})` },
+                        { id: 'baixadas', label: `Baixadas (${contadoresDFe.baixadas})` },
+                        { id: 'feitas', label: `Feitas (${contadoresDFe.feitas})` },
                       ] as const).map(f => (
                         <button
                           key={f.id}
@@ -2014,13 +2168,16 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                         <tbody>
                           {listaDFeFiltrada.map(n => {
                             const selecionada = selecionadasDFe.has(n.chaveAcesso);
-                            const temXml = Boolean(n.temXmlCompleto || n.temXmlLocal || xmlsEmMemoria[n.chaveAcesso]);
+                            const infoStatus = obterStatusNotaDFe(n);
+                            const temXml = infoStatus.status === 'baixado' || infoStatus.status === 'feito';
                             return (
                               <tr
                                 key={n.chaveAcesso}
                                 className={cn(
                                   'transition-colors',
-                                  selecionada && 'bg-primary/5'
+                                  selecionada && 'bg-primary/5',
+                                  !selecionada && infoStatus.status === 'feito' && 'bg-emerald-500/[0.05]',
+                                  !selecionada && infoStatus.status === 'baixado' && 'bg-blue-500/[0.04]',
                                 )}
                               >
                                 <td>
@@ -2053,21 +2210,33 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                                   {n.valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                                 </td>
                                 <td>
-                                  {n.status === 'cancelada' ? (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-destructive/15 text-destructive">
+                                  {infoStatus.status === 'cancelada' ? (
+                                    <span
+                                      title={infoStatus.descricao}
+                                      className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-destructive/15 text-destructive border border-destructive/30"
+                                    >
                                       Cancelada
                                     </span>
-                                  ) : n.importadaNoEstoque ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
-                                      <CheckCircle2 size={10} /> Importada
+                                  ) : infoStatus.status === 'feito' ? (
+                                    <span
+                                      title={infoStatus.descricao}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                                    >
+                                      <CheckCircle2 size={10} /> Feito
                                     </span>
-                                  ) : temXml ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300">
-                                      XML Pronto
+                                  ) : infoStatus.status === 'baixado' ? (
+                                    <span
+                                      title={infoStatus.descricao}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30"
+                                    >
+                                      <DownloadCloud size={10} /> Baixado
                                     </span>
                                   ) : (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                      Resumo SEFAZ
+                                    <span
+                                      title={infoStatus.descricao}
+                                      className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                                    >
+                                      Pendente
                                     </span>
                                   )}
                                 </td>
@@ -2078,7 +2247,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                                         type="button"
                                         title="Baixar arquivo .XML"
                                         onClick={async () => {
-                                          const xmlMem = xmlsEmMemoria[n.chaveAcesso] || n.xmlRaw;
+                                          const xmlMem = xmlsEmMemoria[n.chaveAcesso] || infoStatus.xmlRaw || n.xmlRaw;
                                           if (xmlMem) {
                                             dispararDownloadArquivoXml(xmlMem, n.numero, n.chaveAcesso);
                                           } else {
@@ -2091,6 +2260,18 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                                                 ambiente: ambienteSefaz,
                                               });
                                               setXmlsEmMemoria(prev => ({ ...prev, [n.chaveAcesso]: res.xmlText }));
+                                              try {
+                                                const { data: { user } } = await supabase.auth.getUser();
+                                                await salvarXmlBaixadoNoBanco(res.xmlText, user?.id);
+                                                queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
+                                              } catch {}
+                                              setListaDFe(prev =>
+                                                prev.map(item =>
+                                                  item.chaveAcesso === n.chaveAcesso
+                                                    ? { ...item, temXmlCompleto: true, temXmlLocal: true, baixadaNoBanco: true, xmlRaw: res.xmlText }
+                                                    : item,
+                                                ),
+                                              );
                                               dispararDownloadArquivoXml(res.xmlText, n.numero, n.chaveAcesso);
                                             } catch (err: any) {
                                               toast({ title: 'Erro ao baixar XML', description: err.message, variant: 'destructive' });
@@ -2106,9 +2287,18 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                                       type="button"
                                       disabled={Boolean(processandoLote) || baixandoSefaz}
                                       onClick={() => handleBaixarPorChave(n.chaveAcesso)}
-                                      className="px-3 py-1 rounded-md text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 transition-all shadow-sm disabled:opacity-50"
+                                      className={cn(
+                                        'px-3 py-1 rounded-md text-xs font-semibold transition-all disabled:opacity-50',
+                                        infoStatus.status === 'feito'
+                                          ? 'border bg-background text-muted-foreground hover:text-foreground hover:bg-muted'
+                                          : 'bg-primary text-primary-foreground hover:opacity-90 shadow-sm',
+                                      )}
                                     >
-                                      {temXml ? 'Conferir e Dar Entrada' : 'Baixar e Conferir'}
+                                      {infoStatus.status === 'feito'
+                                        ? 'Reabrir'
+                                        : infoStatus.status === 'baixado'
+                                          ? 'Dar Entrada'
+                                          : 'Baixar e Conferir'}
                                     </button>
                                   </div>
                                 </td>
@@ -2909,6 +3099,22 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                                 Cancelada
                               </span>
                             )}
+                            {ehEntrada && nota.status === 'processada' && (
+                              <span
+                                title="Nota já baixada e lançada no estoque"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                              >
+                                <CheckCircle2 size={10} /> Feito
+                              </span>
+                            )}
+                            {ehEntrada && nota.status === 'baixada' && (
+                              <span
+                                title="XML já baixado no sistema (aguardando dar entrada)"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30"
+                              >
+                                <DownloadCloud size={10} /> Baixado
+                              </span>
+                            )}
                           </div>
                           <div className="font-semibold text-xs text-foreground">
                             Nº {nota.numero}
@@ -2955,6 +3161,21 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                           <div className="flex items-center justify-end gap-1.5">
                             {ehEntrada ? (
                               <>
+                                {nota.status === 'baixada' && nota.xml_raw && nota.xml_raw.includes('<infNFe') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTabPrincipal('entrada');
+                                      carregarXmlParaPreview(nota.xml_raw!);
+                                    }}
+                                    className="px-2.5 py-1 text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 rounded-md transition-colors flex items-center gap-1"
+                                    title="Abrir XML baixado e concluir entrada no estoque"
+                                  >
+                                    <Package size={13} />
+                                    Dar Entrada
+                                  </button>
+                                )}
+
                                 <button
                                   type="button"
                                   onClick={() => setNotaParaDevolucao({ aberta: true, nota })}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classificarDocumentoFiscal,
   construirDocumentoParaImpressao,
+  resolverStatusNotaEntrada,
   unificarHistoricoFiscal,
 } from './historico-fiscal';
 import type { NFeResultado } from '@/services/nfeService';
@@ -242,5 +243,51 @@ describe('historico-fiscal', () => {
     expect(docCupom.resultado.modelo).toBe('65');
     expect(docCupom.resultado.qrCodeUrl).toContain('https://www.dfe.ms.gov.br/nfce/qrcode?p=');
     expect(docCupom.dados.destinatario.nome).toBe('João Silva');
+  });
+
+  it('resolve status visual das notas de entrada (cancelada > feito > baixado > pendente)', () => {
+    expect(
+      resolverStatusNotaEntrada({
+        statusBanco: 'cancelada',
+        importadaNoEstoque: true,
+        temXml: true,
+      }).status,
+    ).toBe('cancelada');
+
+    expect(
+      resolverStatusNotaEntrada({
+        statusBanco: 'processada',
+        temXml: true,
+      }),
+    ).toMatchObject({
+      status: 'feito',
+      label: 'Feito',
+    });
+
+    expect(
+      resolverStatusNotaEntrada({
+        importadaNoEstoque: true,
+      }).status,
+    ).toBe('feito');
+
+    expect(
+      resolverStatusNotaEntrada({
+        statusBanco: 'baixada',
+      }),
+    ).toMatchObject({
+      status: 'baixado',
+      label: 'Baixado',
+    });
+
+    expect(
+      resolverStatusNotaEntrada({
+        xmlRaw: '<nfeProc><NFe><infNFe/></NFe></nfeProc>',
+      }).status,
+    ).toBe('baixado');
+
+    expect(resolverStatusNotaEntrada({})).toMatchObject({
+      status: 'pendente',
+      label: 'Pendente',
+    });
   });
 });

@@ -38,6 +38,7 @@ export interface NotaRecebidaDFe {
   temXmlLocal: boolean;
   temXmlCompleto?: boolean;
   xmlRaw?: string;
+  baixadaNoBanco?: boolean;
   importadaNoEstoque?: boolean;
   tipoDocumento?: 'procNFe' | 'resNFe' | 'local';
   nsu?: string;
@@ -481,6 +482,7 @@ function mergeNotasDFe(base: NotaRecebidaDFe[], novas: NotaRecebidaDFe[]): NotaR
     const temXmlLocal = Boolean(item.temXmlLocal || prev.temXmlLocal || (xmlRaw && xmlRaw.includes('<infNFe')));
     const temXmlCompleto = Boolean(item.temXmlCompleto || prev.temXmlCompleto || temXmlLocal);
     const importadaNoEstoque = Boolean(item.importadaNoEstoque || prev.importadaNoEstoque);
+    const baixadaNoBanco = Boolean(item.baixadaNoBanco || prev.baixadaNoBanco || temXmlLocal);
     map.set(ch, {
       ...prev,
       ...item,
@@ -494,6 +496,7 @@ function mergeNotasDFe(base: NotaRecebidaDFe[], novas: NotaRecebidaDFe[]): NotaR
       temXmlLocal,
       temXmlCompleto,
       xmlRaw,
+      baixadaNoBanco,
       importadaNoEstoque,
       tipoDocumento: temXmlCompleto ? (item.tipoDocumento === 'local' ? 'local' : 'procNFe') : (item.tipoDocumento || prev.tipoDocumento),
       nsu: item.nsu || prev.nsu,
@@ -586,6 +589,7 @@ export async function consultarNotasEmitidasContraCnpj(params: {
       temXmlLocal: temXmlValido,
       temXmlCompleto: temXmlValido,
       xmlRaw: temXmlValido ? n.xml_raw : undefined,
+      baixadaNoBanco: n.status === 'baixada' || n.status === 'processada' || temXmlValido,
       importadaNoEstoque: n.status === 'processada',
       tipoDocumento: 'local',
     };

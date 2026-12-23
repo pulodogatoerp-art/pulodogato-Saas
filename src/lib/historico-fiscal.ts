@@ -545,3 +545,67 @@ export function construirDocumentoParaImpressao(
 
   return { dados, resultado, isNfce };
 }
+
+export type StatusNotaEntrada = 'feito' | 'baixado' | 'cancelada' | 'pendente';
+
+export interface StatusNotaInfo {
+  status: StatusNotaEntrada;
+  label: string;
+  descricao: string;
+  xmlRaw?: string | null;
+  numero?: string;
+  dataEmissao?: string;
+}
+
+export function resolverStatusNotaEntrada(params: {
+  statusBanco?: string | null;
+  statusDFe?: string | null;
+  importadaNoEstoque?: boolean;
+  temXml?: boolean;
+  xmlRaw?: string | null;
+  numero?: string;
+  dataEmissao?: string;
+}): StatusNotaInfo {
+  const statusBanco = (params.statusBanco || '').toLowerCase();
+  const statusDFe = (params.statusDFe || '').toLowerCase();
+  const base = {
+    xmlRaw: params.xmlRaw,
+    numero: params.numero,
+    dataEmissao: params.dataEmissao,
+  };
+
+  if (statusBanco === 'cancelada' || statusDFe === 'cancelada') {
+    return {
+      ...base,
+      status: 'cancelada',
+      label: 'Cancelada',
+      descricao: 'Nota cancelada na SEFAZ',
+    };
+  }
+
+  if (statusBanco === 'processada' || Boolean(params.importadaNoEstoque)) {
+    return {
+      ...base,
+      status: 'feito',
+      label: 'Feito',
+      descricao: 'Nota já baixada e lançada no estoque',
+    };
+  }
+
+  const temXmlValido = Boolean(params.temXml) || Boolean(params.xmlRaw && params.xmlRaw.includes('<infNFe'));
+  if (statusBanco === 'baixada' || temXmlValido) {
+    return {
+      ...base,
+      status: 'baixado',
+      label: 'Baixado',
+      descricao: 'XML já baixado no sistema (aguardando dar entrada)',
+    };
+  }
+
+  return {
+    ...base,
+    status: 'pendente',
+    label: 'Pendente',
+    descricao: 'Ainda não baixada nem lançada no estoque',
+  };
+}
