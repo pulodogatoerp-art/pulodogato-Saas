@@ -167,18 +167,52 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       if (error) throw error;
 
       let vendasRows: any[] = [];
-      try {
-        const { data: vendasData } = await (supabase as any)
-          .from('vendas')
-          .select('id, numero, cliente_nome, total, forma_pagamento, frete_transportadora, frete_valor, created_at, tipo_documento_fiscal, nfe_chave, nfe_numero, nfe_protocolo, nfe_status, nfe_xml')
-          .not('nfe_chave', 'is', null)
-          .order('created_at', { ascending: false });
-        vendasRows = vendasData ?? [];
-      } catch {
-        vendasRows = [];
-      }
+      let chavesLotes: string[] = [];
+      let chavesFinanceiro: string[] = [];
 
-      return { nfeRows: nfeRows ?? [], vendasRows };
+      const [vendasRes, lotesRes, finRes] = await Promise.all([
+        (async () => {
+          try {
+            return await (supabase as any)
+              .from('vendas')
+              .select('id, numero, cliente_nome, total, forma_pagamento, frete_transportadora, frete_valor, created_at, tipo_documento_fiscal, nfe_chave, nfe_numero, nfe_protocolo, nfe_status, nfe_xml')
+              .not('nfe_chave', 'is', null)
+              .order('created_at', { ascending: false });
+          } catch {
+            return { data: [] };
+          }
+        })(),
+        (async () => {
+          try {
+            return await (supabase as any)
+              .from('lotes')
+              .select('nfe_chave')
+              .not('nfe_chave', 'is', null);
+          } catch {
+            return { data: [] };
+          }
+        })(),
+        (async () => {
+          try {
+            return await (supabase as any)
+              .from('financeiro_contas_pagar')
+              .select('nfe_chave')
+              .not('nfe_chave', 'is', null);
+          } catch {
+            return { data: [] };
+          }
+        })(),
+      ]);
+
+      vendasRows = vendasRes?.data ?? [];
+      chavesLotes = (lotesRes?.data ?? [])
+        .map((r: any) => String(r?.nfe_chave || '').replace(/\D/g, ''))
+        .filter((ch: string) => ch.length === 44);
+      chavesFinanceiro = (finRes?.data ?? [])
+        .map((r: any) => String(r?.nfe_chave || '').replace(/\D/g, ''))
+        .filter((ch: string) => ch.length === 44);
+
+      return { nfeRows: nfeRows ?? [], vendasRows, chavesLotes, chavesFinanceiro };
     },
   });
 
@@ -216,9 +250,17 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     return map;
   }, [historicoBruto]);
 
+  const chavesComEntradaSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const ch of historicoBruto?.chavesLotes ?? []) set.add(ch);
+    for (const ch of historicoBruto?.chavesFinanceiro ?? []) set.add(ch);
+    return set;
+  }, [historicoBruto]);
+
   const obterStatusNotaDFe = (n: NotaRecebidaDFe) => {
     const ch = String(n.chaveAcesso || '').replace(/\D/g, '');
     const rowBanco = nfeImportadasPorChave.get(ch);
+    const temEntradaCruzada = chavesComEntradaSet.has(ch);
     const temXml = Boolean(
       n.temXmlCompleto ||
         n.temXmlLocal ||
@@ -230,6 +272,8 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       statusBanco: rowBanco?.status,
       statusDFe: n.status,
       importadaNoEstoque: Boolean(n.importadaNoEstoque),
+      temLoteNoEstoque: temEntradaCruzada,
+      temLancamentoFinanceiro: temEntradaCruzada,
       temXml,
       xmlRaw: xmlsEmMemoria[ch] || rowBanco?.xml_raw || n.xmlRaw,
       numero: n.numero || rowBanco?.numero,
@@ -247,17 +291,20 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
     if (ch.length !== 44) return null;
     const rowBanco = nfeImportadasPorChave.get(ch);
     const itemDFe = listaDFe.find((n) => String(n.chaveAcesso || '').replace(/\D/g, '') === ch);
+    const temEntradaCruzada = chavesComEntradaSet.has(ch);
     const xmlLocal = xmlsEmMemoria[ch] || rowBanco?.xml_raw || itemDFe?.xmlRaw;
     return resolverStatusNotaEntrada({
       statusBanco: rowBanco?.status,
       statusDFe: itemDFe?.status,
       importadaNoEstoque: Boolean(itemDFe?.importadaNoEstoque),
+      temLoteNoEstoque: temEntradaCruzada,
+      temLancamentoFinanceiro: temEntradaCruzada,
       temXml: Boolean(itemDFe?.temXmlCompleto || itemDFe?.temXmlLocal || itemDFe?.baixadaNoBanco),
       xmlRaw: xmlLocal,
       numero: rowBanco?.numero || itemDFe?.numero,
       dataEmissao: rowBanco?.data_emissao || itemDFe?.dataEmissao,
     });
-  }, [chaveInput, nfeImportadasPorChave, listaDFe, xmlsEmMemoria]);
+  }, [chaveInput, nfeImportadasPorChave, listaDFe, xmlsEmMemoria, chavesComEntradaSet]);
 
   // Carrega / sincroniza lista de notas emitidas contra o CNPJ na aba dfe_cnpj
   const carregarNotasDFe = async (opcoes?: { forcarSefaz?: boolean; reiniciarNsu?: boolean; ultNSU?: string }) => {
@@ -813,6 +860,14 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
       const jaCadastrouNoPreview = (opcoes.acoesCustom || []).some(a => a?.jaCadastradoNesteLote);
       if (lotesExistentes && lotesExistentes.length > 0 && !jaCadastrouNoPreview) {
+        if (existing.status !== 'processada') {
+          try {
+            await (supabase as any)
+              .from('nfe_importadas')
+              .update({ status: 'processada' })
+              .eq('id', existing.id);
+          } catch {}
+        }
         return {
           status: 'duplicate',
           processados: 0,
@@ -1068,12 +1123,36 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
 
   const salvarXmlBaixadoNoBanco = async (xmlRaw: string, userId?: string) => {
     const data = parseNFeXML(xmlRaw);
-    const { data: existingList } = await (supabase as any)
-      .from('nfe_importadas')
-      .select('id, status')
-      .eq('chave_acesso', data.chaveAcesso)
-      .limit(1);
+    const [{ data: existingList }, loteRes, finRes] = await Promise.all([
+      (supabase as any)
+        .from('nfe_importadas')
+        .select('id, status')
+        .eq('chave_acesso', data.chaveAcesso)
+        .limit(1),
+      (async () => {
+        try {
+          return await (supabase as any).from('lotes').select('id').eq('nfe_chave', data.chaveAcesso).limit(1);
+        } catch {
+          return { data: [] };
+        }
+      })(),
+      (async () => {
+        try {
+          return await (supabase as any)
+            .from('financeiro_contas_pagar')
+            .select('id')
+            .eq('nfe_chave', data.chaveAcesso)
+            .limit(1);
+        } catch {
+          return { data: [] };
+        }
+      })(),
+    ]);
     const existing = existingList?.[0];
+    const jaTemEntrada =
+      existing?.status === 'processada' ||
+      (Array.isArray(loteRes?.data) && loteRes.data.length > 0) ||
+      (Array.isArray(finRes?.data) && finRes.data.length > 0);
 
     const payload = {
       chave_acesso: data.chaveAcesso,
@@ -1085,7 +1164,7 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       data_emissao: (data.dataEmissao || new Date().toISOString()).split('T')[0],
       valor_total: data.valorTotal,
       tipo: 'entrada',
-      status: existing?.status === 'processada' ? 'processada' : 'baixada',
+      status: jaTemEntrada ? 'processada' : 'baixada',
       xml_raw: xmlRaw,
       imported_by: userId,
     };
@@ -1096,6 +1175,57 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
       await (supabase as any).from('nfe_importadas').insert(payload);
     }
     return data;
+  };
+
+  const handleMarcarComoFeitoDFe = async (n: NotaRecebidaDFe) => {
+    try {
+      const ch = String(n.chaveAcesso || '').replace(/\D/g, '');
+      const { data: { user } } = await supabase.auth.getUser();
+      const { data: existingList } = await (supabase as any)
+        .from('nfe_importadas')
+        .select('id, xml_raw')
+        .eq('chave_acesso', ch)
+        .limit(1);
+      const existing = existingList?.[0];
+      const xmlAtual = existing?.xml_raw || xmlsEmMemoria[ch] || n.xmlRaw || null;
+      const payload = {
+        chave_acesso: ch,
+        numero: String(n.numero || '1'),
+        serie: String(n.serie || '1'),
+        emitente_cnpj: String(n.emitenteCnpj || '').replace(/\D/g, ''),
+        emitente_nome: n.emitenteNome || 'FORNECEDOR',
+        destinatario_cnpj: String(cnpjEmpresa || n.destinatarioCnpj || '').replace(/\D/g, '') || null,
+        data_emissao: (n.dataEmissao || todayIsoDate()).split('T')[0],
+        valor_total: Number(n.valorTotal || 0),
+        tipo: 'entrada',
+        status: 'processada',
+        xml_raw: xmlAtual,
+        imported_by: user?.id,
+      };
+      if (existing) {
+        await (supabase as any).from('nfe_importadas').update(payload).eq('id', existing.id);
+      } else {
+        await (supabase as any).from('nfe_importadas').insert(payload);
+      }
+      setListaDFe((prev) =>
+        prev.map((item) =>
+          item.chaveAcesso === n.chaveAcesso
+            ? { ...item, importadaNoEstoque: true, baixadaNoBanco: true }
+            : item,
+        ),
+      );
+      queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
+      toast({
+        title: `Nota Nº ${n.numero} marcada como Feito!`,
+        description: 'Status salvo no banco de dados.',
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Erro ao marcar nota como Feito',
+        description: err?.message || 'Tente novamente.',
+        variant: 'destructive',
+      });
+    }
   };
 
   const handleImport = async (forcarReprocessamento = false) => {
@@ -2281,6 +2411,17 @@ export default function ImportarNFe({ defaultTab = 'entrada' }: { defaultTab?: '
                                         className="p-1.5 rounded-md border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
                                       >
                                         <Download size={13} />
+                                      </button>
+                                    )}
+                                    {(infoStatus.status === 'pendente' || infoStatus.status === 'baixado') && (
+                                      <button
+                                        type="button"
+                                        title="Marcar manualmente como Feito (já lançada/faturada)"
+                                        disabled={Boolean(processandoLote) || baixandoSefaz}
+                                        onClick={() => void handleMarcarComoFeitoDFe(n)}
+                                        className="px-2 py-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20 text-[11px] font-bold transition-colors disabled:opacity-50"
+                                      >
+                                        ✓ Feito
                                       </button>
                                     )}
                                     <button

@@ -561,6 +561,8 @@ export function resolverStatusNotaEntrada(params: {
   statusBanco?: string | null;
   statusDFe?: string | null;
   importadaNoEstoque?: boolean;
+  temLoteNoEstoque?: boolean;
+  temLancamentoFinanceiro?: boolean;
   temXml?: boolean;
   xmlRaw?: string | null;
   numero?: string;
@@ -583,7 +585,12 @@ export function resolverStatusNotaEntrada(params: {
     };
   }
 
-  if (statusBanco === 'processada' || Boolean(params.importadaNoEstoque)) {
+  if (
+    statusBanco === 'processada' ||
+    Boolean(params.importadaNoEstoque) ||
+    Boolean(params.temLoteNoEstoque) ||
+    Boolean(params.temLancamentoFinanceiro)
+  ) {
     return {
       ...base,
       status: 'feito',

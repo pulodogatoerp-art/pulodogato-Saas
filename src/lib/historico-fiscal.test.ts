@@ -285,6 +285,19 @@ describe('historico-fiscal', () => {
       }).status,
     ).toBe('baixado');
 
+    expect(
+      resolverStatusNotaEntrada({
+        statusBanco: 'baixada',
+        temLoteNoEstoque: true,
+      }).status,
+    ).toBe('feito');
+
+    expect(
+      resolverStatusNotaEntrada({
+        temLancamentoFinanceiro: true,
+      }).status,
+    ).toBe('feito');
+
     expect(resolverStatusNotaEntrada({})).toMatchObject({
       status: 'pendente',
       label: 'Pendente',

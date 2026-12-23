@@ -567,15 +567,46 @@ export async function consultarNotasEmitidasContraCnpj(params: {
     console.warn('Erro ao ler cache DistDFe:', err);
   }
 
-  const { data: locais } = await (supabase as any)
-    .from('nfe_importadas')
-    .select('*')
-    .eq('tipo', 'entrada')
-    .order('data_emissao', { ascending: false })
-    .limit(100);
+  const [locaisRes, lotesRes, finRes] = await Promise.all([
+    (supabase as any)
+      .from('nfe_importadas')
+      .select('*')
+      .eq('tipo', 'entrada')
+      .order('data_emissao', { ascending: false })
+      .limit(100),
+    (async () => {
+      try {
+        return await (supabase as any)
+          .from('lotes')
+          .select('nfe_chave')
+          .not('nfe_chave', 'is', null);
+      } catch {
+        return { data: [] };
+      }
+    })(),
+    (async () => {
+      try {
+        return await (supabase as any)
+          .from('financeiro_contas_pagar')
+          .select('nfe_chave')
+          .not('nfe_chave', 'is', null);
+      } catch {
+        return { data: [] };
+      }
+    })(),
+  ]);
+
+  const locais = locaisRes?.data ?? [];
+  const chavesJaProcessadas = new Set<string>();
+  for (const row of [...(lotesRes?.data ?? []), ...(finRes?.data ?? [])]) {
+    const ch = String(row?.nfe_chave || '').replace(/\D/g, '');
+    if (ch.length === 44) chavesJaProcessadas.add(ch);
+  }
 
   const notasLocais: NotaRecebidaDFe[] = (locais ?? []).map((n: any) => {
+    const chLimpa = String(n.chave_acesso || '').replace(/\D/g, '');
     const temXmlValido = Boolean(n.xml_raw && n.xml_raw.includes('<infNFe'));
+    const jaProcessada = n.status === 'processada' || chavesJaProcessadas.has(chLimpa);
     return {
       chaveAcesso: n.chave_acesso,
       numero: n.numero || '1',
@@ -589,13 +620,18 @@ export async function consultarNotasEmitidasContraCnpj(params: {
       temXmlLocal: temXmlValido,
       temXmlCompleto: temXmlValido,
       xmlRaw: temXmlValido ? n.xml_raw : undefined,
-      baixadaNoBanco: n.status === 'baixada' || n.status === 'processada' || temXmlValido,
-      importadaNoEstoque: n.status === 'processada',
+      baixadaNoBanco: n.status === 'baixada' || jaProcessada || temXmlValido,
+      importadaNoEstoque: jaProcessada,
       tipoDocumento: 'local',
     };
   });
 
-  const baseCombinada = mergeNotasDFe(cacheNotas, notasLocais);
+  const baseCombinada = mergeNotasDFe(cacheNotas, notasLocais).map((n) => {
+    const chLimpa = String(n.chaveAcesso || '').replace(/\D/g, '');
+    return chavesJaProcessadas.has(chLimpa)
+      ? { ...n, importadaNoEstoque: true, baixadaNoBanco: true }
+      : n;
+  });
   const deveConsultarSefaz = Boolean(params.forcarSefaz) || baseCombinada.length === 0;
 
   if (!deveConsultarSefaz) {
