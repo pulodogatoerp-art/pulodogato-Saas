@@ -698,6 +698,13 @@ class TestSefazEmissaoMS(unittest.TestCase):
         self.assertIn("<vNF>90.00</vNF>", xml)
         self.assertIn("<tPag>17</tPag>", xml)
         self.assertIn("<card><tpIntegra>2</tpIntegra></card>", xml)
+        self.assertIn("<infRespTec>", xml)
+        self.assertIn("<CNPJ>64514013000161</CNPJ>", xml)
+        self.assertIn("<xContato>", xml)
+        self.assertIn("<email>", xml)
+        self.assertIn("<fone>", xml)
+        self.assertLess(xml.index("</infAdic>"), xml.index("<infRespTec>"))
+        self.assertLess(xml.index("</infRespTec>"), xml.index("</infNFe>"))
 
         # Ordem estrita XSD 4.00: infNFe -> infNFeSupl -> Signature
         pos_inf = xml.index("</infNFe>")

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import random
 import re
 import time
@@ -564,6 +565,36 @@ def build_nfe_assinada(
     )
     inf_adic_xml = f"<infAdic><infCpl>{_escape_xml(inf_cpl_raw)}</infCpl></infAdic>"
 
+    # Responsável técnico obrigatório na SEFAZ MS (NT 2018.005 / Rejeição 972)
+    # Em MS, idCSRT e hashCSRT não são exigidos.
+    rt_cnpj = _digits(os.environ.get("RESP_TEC_CNPJ") or config_map.get("resp_tec_cnpj") or cnpj_emit)
+    if len(rt_cnpj) != 14:
+        rt_cnpj = cnpj_emit
+    rt_contato = _limpar_texto(
+        os.environ.get("RESP_TEC_CONTATO") or config_map.get("resp_tec_contato") or "Responsavel Tecnico Pulo do Gato",
+        60,
+    )
+    rt_email_cand = _limpar_texto(
+        os.environ.get("RESP_TEC_EMAIL")
+        or config_map.get("resp_tec_email")
+        or emit.get("email")
+        or config_map.get("empresa_email")
+        or "",
+        60,
+    )
+    rt_email = rt_email_cand if ("@" in rt_email_cand and "." in rt_email_cand and len(rt_email_cand) >= 6) else "fiscal@pulodogato.com.br"
+    rt_fone = _digits(os.environ.get("RESP_TEC_FONE") or config_map.get("resp_tec_fone") or fone_emit)
+    if len(rt_fone) < 6:
+        rt_fone = "6733330000"
+    inf_resp_tec_xml = (
+        "<infRespTec>"
+        f"<CNPJ>{rt_cnpj}</CNPJ>"
+        f"<xContato>{_escape_xml(rt_contato)}</xContato>"
+        f"<email>{_escape_xml(rt_email)}</email>"
+        f"<fone>{rt_fone[:14]}</fone>"
+        "</infRespTec>"
+    )
+
     inf_nfe_xml = (
         f'<infNFe xmlns="http://www.portalfiscal.inf.br/nfe" Id="NFe{chave}" versao="4.00">'
         "<ide>"
@@ -607,6 +638,7 @@ def build_nfe_assinada(
         f"{transp_xml}"
         f"{pag_xml}"
         f"{inf_adic_xml}"
+        f"{inf_resp_tec_xml}"
         "</infNFe>"
     )
 
