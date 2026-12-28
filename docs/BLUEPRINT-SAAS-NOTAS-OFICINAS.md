@@ -75,3 +75,33 @@
 - **Semana 2 — Motor Fiscal (Edge Functions):** Focus NFe (NF-e 55, NFC-e 65, NFS-e Padrão Nacional e cancelamento) + bridge SEFAZ mTLS multi-tenant para download de notas contra o CNPJ.
 - **Semana 3 — UX Mobile-First de Emissão & Devolução:** fluxo de 3 toques para emissão, fluxo de 2 toques para devolução (incluindo câmera para chave 44 dígitos), DANFE A4/80mm + compartilhar no WhatsApp + pacote mensal para o contador.
 - **Semana 4 — Cobrança, Homologação e Piloto:** webhook de assinatura recorrente, testes em homologação (NF-e/NFC-e/Devolução), auditoria AppSec 27 itens e piloto com 3 a 5 oficinas reais antes de abrir escala.
+
+---
+
+## 6. Motor Fiscal Direto SEFAZ 4.00 (R$ 0/mês — Validado na SEFAZ MS)
+
+Lições reais comprovadas em produção/homologação (`cStat 100` e `cStat 107` ao vivo na SEFAZ MS em 28/12/2026) para reaproveitar diretamente no SaaS de oficinas:
+
+1. **Arquitetura HTTP/1.1 mTLS (R$ 0/mês):**
+   - Rodar ponte Python (`sefaz_emissao.py` + `sefaz_dfe_bridge.py`) em Oracle Cloud Always Free (Docker + Caddy HTTPS + IP reservado).
+   - Certificado Digital A1 (`.pfx`) e senha armazenados **apenas no cofre server-side AES-256-GCM** (por `tenant_id` no SaaS), nunca expostos no navegador.
+2. **Assinatura XMLDSig C14N estrita (evita Rejeição 297):**
+   - Ordenar atributos em ordem alfabética (`Id` antes de `versao` em `<infNFe>`).
+   - Escapar apenas `&`, `<`, `>` em texto de elementos (`_escape_xml`).
+   - Sempre aplicar `xml.etree.ElementTree.canonicalize(...)` sobre `<infNFe>`, `<infEvento>` e `<SignedInfo>` antes de calcular o `SHA-1` e assinar com RSA-SHA1 (sem tags auto-fechadas em `<SignedInfo>`).
+3. **Responsável Técnico `<infRespTec>` (evita Rejeição 972):**
+   - Obrigatório em MS logo após `</infAdic>` (`CNPJ`, `xContato`, `email`, `fone`); `idCSRT` e `hashCSRT` **não** são exigidos em MS.
+4. **QR Code NFC-e v2.0 MS (evita Rejeição 395) + SVG local:**
+   - URL oficial esperada pela SEFAZ MS: **`http://www.dfe.ms.gov.br/nfce/qrcode?p=...`** (com `http://`, igual a `urlChave = http://www.dfe.ms.gov.br/nfce/consulta`).
+   - Renderizar o QR Code em **SVG vetorial local** (pacote `qrcode`) com margem branca (*quiet zone*), sem depender de `api.qrserver.com` (que é bloqueado pela CSP e frágil em impressão).
+5. **Ordem XSD 4.00 obrigatória dentro de `<NFe>`:**
+   - `<infNFe>` → `<infNFeSupl>` *(somente NFC-e mod 65)* → `<Signature>`.
+6. **Validações obrigatórias para zero rejeição:**
+   - **Homologação:** item 1 da NFC-e exige `xProd = "NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"` (evita Rejeição 373); destinatário exige `xNome = "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"` (evita Rejeição 598).
+   - **Fuso horário:** `dhEmi` no fuso exato da UF (`-04:00` MS — evita Rejeição 703).
+   - **Rateio ao centavo:** `vProd - vDesc + vFrete + vIPIDevol == vNF` (evita Rejeição 610).
+   - **`cMun` IBGE do destinatário (NF-e 55):** resolver automaticamente via CEP (ViaCEP com cache) para evitar rejeição em vendas/devoluções para outras cidades ou UFs.
+7. **Política Zero Simulação em Produção:**
+   - **Nunca** marcar documento fiscal como `autorizada` nem gerar protocolo aleatório sem retorno real `cStat 100/150` da SEFAZ. Em caso de rejeição ou queda de rede, exibir sempre `SEFAZ [cStat]: xMotivo`.
+8. **PWA Mobile-First para oficinas:**
+   - `manifest.webmanifest` (`display: "standalone"`), ícones PNG quadrados (`180`/`192`/`512`) e Service Worker *network-only* (sem cache de dados fiscais/APIs).

@@ -11,6 +11,7 @@ import { useAppContext } from '@/components/Layout';
 import { cn } from '@/lib/utils';
 import CertificadoA1 from '@/components/CertificadoA1';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
+import DanfeModal from '@/components/DanfeModal';
 import CepInput from '@/components/CepInput';
 import { emitirDocumentoFiscal, consultarStatusSefazMS, NFeVendaData, NFeResultado } from '@/services/nfeService';
 
@@ -76,9 +77,12 @@ export default function ConfiguracaoFiscal() {
   dirtyRef.current = dirty;
   const [showToken, setShowToken] = useState(false);
   const [testandoNfce, setTestandoNfce] = useState(false);
+  const [testandoNfe, setTestandoNfe] = useState(false);
   const [testandoStatusSefaz, setTestandoStatusSefaz] = useState(false);
   const [statusSefazMsg, setStatusSefazMsg] = useState<{ ok: boolean; texto: string } | null>(null);
+  const [statusNfeMsg, setStatusNfeMsg] = useState<{ ok: boolean; texto: string } | null>(null);
   const [nfceTesteModal, setNfceTesteModal] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
+  const [nfeTesteModal, setNfeTesteModal] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
 
   const { data: config, isLoading } = useQuery({
     queryKey: ['configuracoes'],
@@ -157,7 +161,8 @@ export default function ConfiguracaoFiscal() {
         uf: form['empresa_uf'] || 'MS',
       });
       const texto = `SEFAZ MS (${ambienteAtual === 'producao' ? 'Produção' : 'Homologação'}) [${st.cStat}]: ${st.xMotivo}${st.tMed ? ` · tMed ${st.tMed}s` : ''}`;
-      setStatusSefazMsg({ ok: st.ok, texto });
+      if (modelo === '55') setStatusNfeMsg({ ok: st.ok, texto });
+      else setStatusSefazMsg({ ok: st.ok, texto });
       toast({
         title: st.ok ? 'SEFAZ MS em operação!' : 'SEFAZ MS respondeu com alerta',
         description: texto,
@@ -165,10 +170,108 @@ export default function ConfiguracaoFiscal() {
       });
     } catch (err: any) {
       const texto = err?.message || 'Falha ao consultar status da SEFAZ MS.';
-      setStatusSefazMsg({ ok: false, texto });
+      if (modelo === '55') setStatusNfeMsg({ ok: false, texto });
+      else setStatusSefazMsg({ ok: false, texto });
       toast({ title: 'Falha na conexão SEFAZ MS', description: texto, variant: 'destructive' });
     } finally {
       setTestandoStatusSefaz(false);
+    }
+  };
+
+  const handleTestarNfeHomologacao = async () => {
+    const cnpjLimpo = (form['empresa_cnpj'] || '').replace(/\D/g, '');
+    if (cnpjLimpo.length !== 14) {
+      toast({
+        title: 'CNPJ não configurado',
+        description: 'Preencha o CNPJ da empresa na aba "Emitente & Endereço" antes de testar a NF-e.',
+        variant: 'destructive',
+      });
+      setTabAtiva('geral');
+      return;
+    }
+
+    setTestandoNfe(true);
+    try {
+      const numeroAtual = parseInt(form['nfe_proximo_numero'] || '1', 10) || 1;
+      const serieAtual = form['nfe_serie'] || '1';
+      const docData: NFeVendaData = {
+        vendaId: `teste-nfe-homol-${Date.now()}`,
+        vendaNumero: `TESTE-NFE-${numeroAtual}`,
+        dataEmissao: new Date(),
+        naturezaOperacao: form['nfe_natureza_operacao'] || 'VENDA DE MERCADORIA',
+        serie: serieAtual,
+        numero: numeroAtual,
+        modelo: '55',
+        tipo: 'nfe',
+        ambiente: 'homologacao',
+        formaPagamento: 'PIX',
+        freteModalidade: 9,
+        freteValor: 0,
+        totalProdutos: 45.0,
+        totalVenda: 45.0,
+        informacoesAdicionais: 'NF-E DE TESTE EMITIDA EM AMBIENTE DE HOMOLOGACAO (SEM VALOR FISCAL).',
+        emitente: {
+          cnpj: form['empresa_cnpj'],
+          razaoSocial: form['empresa_nome'] || 'AUTO PECAS TESTE LTDA',
+          nomeFantasia: form['empresa_nome_fantasia'] || form['empresa_nome'] || 'AUTO PECAS TESTE',
+          ie: form['empresa_ie'] || 'ISENTO',
+          endereco: form['empresa_endereco'] || 'Rua Principal',
+          numero: form['empresa_numero'] || 'S/N',
+          bairro: form['empresa_bairro'] || 'Centro',
+          cidade: form['empresa_cidade'] || 'Campo Grande',
+          cmun: form['empresa_cmun'] || '5002704',
+          uf: form['empresa_uf'] || 'MS',
+          cep: form['empresa_cep'] || '79000000',
+          telefone: form['empresa_telefone'] || '',
+          email: form['empresa_email'] || '',
+          regimeTributario: form['nfe_regime_tributario'] || '1',
+        },
+        destinatario: {
+          nome: 'NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL',
+          cpfCnpj: form['empresa_cnpj'],
+          ie: form['empresa_ie'] || '',
+          indIEDest: (form['empresa_ie'] || '').replace(/\D/g, '') ? '1' : '9',
+          endereco: form['empresa_endereco'] || 'Rua Principal',
+          bairro: form['empresa_bairro'] || 'Centro',
+          cidade: form['empresa_cidade'] || 'Campo Grande',
+          uf: form['empresa_uf'] || 'MS',
+          cep: form['empresa_cep'] || '79000000',
+        },
+        itens: [
+          {
+            id: 'teste-nfe-item-1',
+            codigo: 'TESTE-001',
+            descricao: 'FILTRO DE OLEO MOTOR (TESTE HOMOLOGACAO)',
+            ncm: '84212300',
+            cfop: form['nfe_cfop_padrao'] || '5102',
+            unidade: 'UN',
+            quantidade: 1,
+            valorUnitario: 45.0,
+            valorTotal: 45.0,
+            icmsAliquota: parseFloat(form['icms_percentual'] || '17') || 17,
+            pisAliquota: parseFloat(form['pis_percentual'] || '1.65') || 1.65,
+            cofinsAliquota: parseFloat(form['cofins_percentual'] || '7.6') || 7.6,
+          },
+        ],
+      };
+
+      const resultado = await emitirDocumentoFiscal(docData, form['nfe_focus_token']);
+      setForm(prev => ({ ...prev, nfe_proximo_numero: String(numeroAtual + 1) }));
+      queryClient.invalidateQueries({ queryKey: ['configuracoes'] });
+      queryClient.invalidateQueries({ queryKey: ['nfe_importadas'] });
+      setNfeTesteModal({ dados: docData, resultado });
+      toast({
+        title: 'NF-e (Mod 55) autorizada em Homologação!',
+        description: `Nº ${resultado.numero} · Prot.: ${resultado.protocoloAutorizacao}`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Falha no teste de NF-e (Mod 55)',
+        description: err.message,
+        variant: 'destructive',
+      });
+    } finally {
+      setTestandoNfe(false);
     }
   };
 
@@ -676,6 +779,37 @@ export default function ConfiguracaoFiscal() {
                     Finalidade <strong>4 (Devolução de mercadoria)</strong>, exigência obrigatória da <strong>Chave de Acesso referenciada (&lt;NFref&gt;)</strong> da NF-e de compra, indicador <strong>indPres = 9</strong> e pagamento <strong>tPag = 90 (Sem Pagamento)</strong>. Para emitir, acesse <strong>Histórico NF-e → Devolver</strong>.
                   </p>
                 </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t">
+                  <div className="text-xs text-muted-foreground">
+                    <span className="font-semibold text-foreground">Teste real de NF-e (Mod 55) na SEFAZ MS:</span> Valida conexão mTLS e transmite uma NF-e Modelo 55 em Homologação para conferir autorização e DANFE A4.
+                    {statusNfeMsg && (
+                      <p className={cn('mt-1 font-semibold', statusNfeMsg.ok ? 'text-emerald-600' : 'text-destructive')}>
+                        {statusNfeMsg.texto}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleTestarStatusSefaz('55')}
+                      disabled={testandoStatusSefaz}
+                      className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-primary/40 text-primary hover:bg-primary/10 text-xs font-semibold transition-all disabled:opacity-50"
+                    >
+                      {testandoStatusSefaz ? <Loader2 size={14} className="animate-spin" /> : <Globe size={14} />}
+                      {testandoStatusSefaz ? 'Consultando...' : 'Testar Conexão NF-e MS'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleTestarNfeHomologacao}
+                      disabled={testandoNfe}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
+                    >
+                      {testandoNfe ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                      {testandoNfe ? 'Transmitindo...' : 'Testar NF-e (Homologação)'}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -775,6 +909,14 @@ export default function ConfiguracaoFiscal() {
           dados={nfceTesteModal.dados}
           resultado={nfceTesteModal.resultado}
           onClose={() => setNfceTesteModal(null)}
+        />
+      )}
+
+      {nfeTesteModal && (
+        <DanfeModal
+          dados={nfeTesteModal.dados}
+          resultado={nfeTesteModal.resultado}
+          onClose={() => setNfeTesteModal(null)}
         />
       )}
     </div>

@@ -829,6 +829,43 @@ class TestSefazEmissaoMS(unittest.TestCase):
         self.assertEqual(canc["cStat"], "135")
         self.assertEqual(canc["protocoloCancelamento"], "150260000099999")
 
+    def test_build_nfe_mod55_cmun_por_cep_sem_inf_supl(self):
+        import xml.etree.ElementTree as ET
+        import sefaz_emissao as emi
+
+        creds = self._gerar_creds_teste()
+        payload = self._payload_nfce_base()
+        payload["modelo"] = "55"
+        payload["tipo"] = "nfe"
+        payload["destinatario"] = {
+            "nome": "OFICINA CLIENTE TESTE",
+            "cpfCnpj": "64514013000161",
+            "ie": "281234567",
+            "endereco": "Av Marcelino Pires",
+            "bairro": "Centro",
+            "cidade": "Dourados",
+            "uf": "MS",
+            "cep": "79801001",
+        }
+
+        with patch.object(emi, "_resolver_cmun_por_cep", return_value=("5003702", "MS")) as mock_cep:
+            doc = emi.build_nfe_assinada(
+                payload,
+                config_map={},
+                private_key=creds["private_key"],
+                cert_der_b64=creds["cert_der_b64"],
+                c_nf="87654321",
+            )
+        mock_cep.assert_called_once_with("79801001")
+        xml = doc["nfe_xml"]
+        self.assertNotIn("<infNFeSupl>", xml)
+        self.assertIn("<enderDest>", xml)
+        self.assertIn("<cMun>5003702</cMun>", xml)
+        self.assertIn("<infRespTec>", xml)
+        inf_start = xml.index("<infNFe ")
+        inf_end = xml.index("</infNFe>") + len("</infNFe>")
+        self.assertEqual(xml[inf_start:inf_end], ET.canonicalize(xml[inf_start:inf_end]))
+
 
 if __name__ == "__main__":
     unittest.main()

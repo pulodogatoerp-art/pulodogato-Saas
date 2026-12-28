@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import random
 import re
 import time
+import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -80,6 +82,35 @@ URL_QRCODE_MS = "http://www.dfe.ms.gov.br/nfce/qrcode"
 URL_CHAVE_MS = "http://www.dfe.ms.gov.br/nfce/consulta"
 HOMOLOG_XPROD_NFCE = "NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"
 HOMOLOG_XNOME_DEST = "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"
+_CACHE_CEP_IBGE: dict[str, tuple[str, str]] = {}
+
+
+def _resolver_cmun_por_cep(cep: str) -> tuple[str, str]:
+    """Resolve código IBGE (7 dígitos) e UF via ViaCEP com cache em memória."""
+    cep_limpo = _digits(cep)
+    if len(cep_limpo) != 8 or cep_limpo.endswith("000000"):
+        return "", ""
+    if cep_limpo in _CACHE_CEP_IBGE:
+        return _CACHE_CEP_IBGE[cep_limpo]
+    try:
+        req = urllib.request.Request(
+            f"https://viacep.com.br/ws/{cep_limpo}/json/",
+            headers={"Accept": "application/json", "User-Agent": "PuloDoGatoERP/2.0"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(data, dict) and not data.get("erro"):
+            ibge = _digits(data.get("ibge"))
+            uf = _limpar_texto(data.get("uf"), 2).upper()
+            if len(ibge) == 7:
+                if len(_CACHE_CEP_IBGE) > 512:
+                    _CACHE_CEP_IBGE.clear()
+                _CACHE_CEP_IBGE[cep_limpo] = (ibge, uf)
+                return ibge, uf
+    except Exception:
+        pass
+    return "", ""
 
 
 def _digits(value: Any) -> str:
@@ -422,11 +453,18 @@ def build_nfe_assinada(
         x_nome_dest = HOMOLOG_XNOME_DEST if tp_amb == "2" else _limpar_texto(dest.get("nome") or "CLIENTE", 60)
         ie_dest = _digits(dest.get("ie"))
         ind_ie_dest = "1" if ie_dest else str(dest.get("indIEDest") or "9")
-        c_mun_dest = _digits(dest.get("cmun") or c_mun_emit).zfill(7)[-7:]
+        cep_dest = _digits(dest.get("cep") or cep_emit).zfill(8)[-8:]
+        c_mun_dest_raw = _digits(dest.get("cmun"))
+        if len(c_mun_dest_raw) == 7:
+            c_mun_dest = c_mun_dest_raw
+        else:
+            ibge_cep, uf_cep = _resolver_cmun_por_cep(cep_dest)
+            c_mun_dest = ibge_cep if len(ibge_cep) == 7 else c_mun_emit
+            if uf_cep and not dest.get("uf"):
+                uf_dest = uf_cep
         x_lgr_dest = _limpar_texto(dest.get("endereco") or "Endereco nao informado", 60)
         x_bairro_dest = _limpar_texto(dest.get("bairro") or "Centro", 60)
         x_mun_dest = _limpar_texto(dest.get("cidade") or x_mun_emit, 60)
-        cep_dest = _digits(dest.get("cep") or cep_emit).zfill(8)[-8:]
         ie_dest_tag = f"<IE>{ie_dest}</IE>" if ie_dest and ind_ie_dest == "1" else ""
         dest_xml = (
             "<dest>"
