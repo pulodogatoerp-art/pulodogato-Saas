@@ -107,4 +107,17 @@ describe('DanfeNfceModal (impressão isolada 80mm)', () => {
     expect(titleDuringPrint).toBe('Cupom-NFCe-10');
     expect(document.title).toBe('Pulo do Gato ERP');
   });
+
+  it('renderiza QR Code em SVG local sem depender de api.qrserver.com', () => {
+    render(<DanfeNfceModal dados={dadosNfceMock} resultado={resultadoNfceMock} onClose={() => {}} />);
+
+    const qrSvg = screen.getByRole('img', { name: 'QR Code NFC-e SEFAZ' });
+    expect(qrSvg.tagName.toLowerCase()).toBe('svg');
+    const path = qrSvg.querySelector('path');
+    expect(path).not.toBeNull();
+    expect((path?.getAttribute('d') || '').length).toBeGreaterThan(100);
+
+    const imgs = Array.from(document.body.querySelectorAll('img'));
+    expect(imgs.some((img) => (img.getAttribute('src') || '').includes('api.qrserver.com'))).toBe(false);
+  });
 });

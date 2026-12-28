@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import QRCode from 'qrcode';
 import { Printer, Download, X, CheckCircle, ShieldCheck, Copy, Receipt } from 'lucide-react';
 import { NFeVendaData, NFeResultado, formatarChave, baixarXmlNFe } from '@/services/nfeService';
 import { useToast } from '@/hooks/use-toast';
@@ -38,6 +39,39 @@ function BarcodeSvg({ value }: { value: string }) {
           />
         );
       })}
+    </svg>
+  );
+}
+
+// Renderiza QR Code vetorial localmente em SVG (sem depender de API externa nem violar CSP)
+function QrCodeSvg({ value, className }: { value: string; className?: string }) {
+  const { path, total } = useMemo(() => {
+    const qr = QRCode.create(value, { errorCorrectionLevel: 'M' });
+    const size = qr.modules.size;
+    const margin = 2; // quiet zone mínima recomendada para leitores da SEFAZ
+    const commands: string[] = [];
+
+    for (let row = 0; row < size; row++) {
+      for (let col = 0; col < size; col++) {
+        if (qr.modules.get(row, col)) {
+          commands.push(`M${col + margin},${row + margin}h1v1h-1z`);
+        }
+      }
+    }
+
+    return { path: commands.join(''), total: size + margin * 2 };
+  }, [value]);
+
+  return (
+    <svg
+      role="img"
+      aria-label="QR Code NFC-e SEFAZ"
+      viewBox={`0 0 ${total} ${total}`}
+      shapeRendering="crispEdges"
+      className={className}
+    >
+      <rect width={total} height={total} fill="#fff" />
+      <path d={path} fill="#000" />
     </svg>
   );
 }
@@ -99,7 +133,6 @@ export default function DanfeNfceModal({ dados, resultado, onClose }: DanfeNfceM
   const totalImpostosPct = dados.totalVenda > 0 ? (totalImpostos / dados.totalVenda) * 100 : 0;
 
   const qrCodeData = resultado.qrCodeUrl || `https://www.dfe.ms.gov.br/nfce/qrcode?p=${resultado.chaveAcesso}|2|${dados.ambiente === 'producao' ? '1' : '2'}|000001`;
-  const qrCodeImgSrc = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=0&data=${encodeURIComponent(qrCodeData)}`;
 
   const docDest = (dados.destinatario.cpfCnpj || '').replace(/\D/g, '');
   const temCliente = docDest.length > 0 || (dados.destinatario.nome && dados.destinatario.nome !== 'Consumidor Final (Balcão)' && dados.destinatario.nome !== 'CONSUMIDOR');
@@ -296,12 +329,7 @@ export default function DanfeNfceModal({ dados, resultado, onClose }: DanfeNfceM
             <div className="py-2 border-b border-dashed border-gray-400 flex flex-col items-center text-center">
               <p className="text-[8.5px] font-bold mb-1.5 uppercase">Consulte via Leitor de QR Code</p>
               <div className="p-1 bg-white border border-gray-300 rounded inline-block">
-                <img
-                  src={qrCodeImgSrc}
-                  alt="QR Code NFC-e SEFAZ"
-                  className="w-28 h-28 object-contain"
-                  crossOrigin="anonymous"
-                />
+                <QrCodeSvg value={qrCodeData} className="w-32 h-32 block" />
               </div>
               <p className="text-[8px] text-gray-600 mt-1">
                 Protocolo emitido pela SEFAZ Autorizadora
