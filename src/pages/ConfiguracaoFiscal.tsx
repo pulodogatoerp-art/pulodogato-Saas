@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 import CertificadoA1 from '@/components/CertificadoA1';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
 import CepInput from '@/components/CepInput';
-import { emitirDocumentoFiscal, NFeVendaData, NFeResultado } from '@/services/nfeService';
+import { emitirDocumentoFiscal, consultarStatusSefazMS, NFeVendaData, NFeResultado } from '@/services/nfeService';
 
 const FISCAL_KEYS = [
   'empresa_nome',
@@ -76,6 +76,8 @@ export default function ConfiguracaoFiscal() {
   dirtyRef.current = dirty;
   const [showToken, setShowToken] = useState(false);
   const [testandoNfce, setTestandoNfce] = useState(false);
+  const [testandoStatusSefaz, setTestandoStatusSefaz] = useState(false);
+  const [statusSefazMsg, setStatusSefazMsg] = useState<{ ok: boolean; texto: string } | null>(null);
   const [nfceTesteModal, setNfceTesteModal] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
 
   const { data: config, isLoading } = useQuery({
@@ -145,6 +147,31 @@ export default function ConfiguracaoFiscal() {
   const ambienteAtual = form['nfe_ambiente'] || 'producao';
   const regimeAtual = form['nfe_regime_tributario'] || '1';
 
+  const handleTestarStatusSefaz = async (modelo: '65' | '55' = '65') => {
+    setTestandoStatusSefaz(true);
+    setStatusSefazMsg(null);
+    try {
+      const st = await consultarStatusSefazMS({
+        modelo,
+        ambiente: ambienteAtual === 'producao' ? 'producao' : 'homologacao',
+        uf: form['empresa_uf'] || 'MS',
+      });
+      const texto = `SEFAZ MS (${ambienteAtual === 'producao' ? 'Produção' : 'Homologação'}) [${st.cStat}]: ${st.xMotivo}${st.tMed ? ` · tMed ${st.tMed}s` : ''}`;
+      setStatusSefazMsg({ ok: st.ok, texto });
+      toast({
+        title: st.ok ? 'SEFAZ MS em operação!' : 'SEFAZ MS respondeu com alerta',
+        description: texto,
+        variant: st.ok ? 'default' : 'destructive',
+      });
+    } catch (err: any) {
+      const texto = err?.message || 'Falha ao consultar status da SEFAZ MS.';
+      setStatusSefazMsg({ ok: false, texto });
+      toast({ title: 'Falha na conexão SEFAZ MS', description: texto, variant: 'destructive' });
+    } finally {
+      setTestandoStatusSefaz(false);
+    }
+  };
+
   const handleTestarNfceHomologacao = async () => {
     const cnpjLimpo = (form['empresa_cnpj'] || '').replace(/\D/g, '');
     if (cnpjLimpo.length !== 14) {
@@ -185,8 +212,11 @@ export default function ConfiguracaoFiscal() {
           razaoSocial: form['empresa_nome'] || 'AUTO PECAS TESTE LTDA',
           nomeFantasia: form['empresa_nome_fantasia'] || form['empresa_nome'] || 'AUTO PECAS TESTE',
           ie: form['empresa_ie'] || 'ISENTO',
-          endereco: `${form['empresa_endereco'] || 'Rua Principal'}, ${form['empresa_numero'] || 'S/N'}`,
+          endereco: form['empresa_endereco'] || 'Rua Principal',
+          numero: form['empresa_numero'] || 'S/N',
+          bairro: form['empresa_bairro'] || 'Centro',
           cidade: form['empresa_cidade'] || 'Campo Grande',
+          cmun: form['empresa_cmun'] || '5002704',
           uf: form['empresa_uf'] || 'MS',
           cep: form['empresa_cep'] || '79000000',
           telefone: form['empresa_telefone'] || '',
@@ -528,17 +558,33 @@ export default function ConfiguracaoFiscal() {
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t">
                 <div className="text-xs text-muted-foreground">
-                  <span className="font-semibold text-foreground">Teste em Homologação (SEFAZ):</span> Emite um Cupom Fiscal de teste (Modelo 65) sem validade fiscal para conferir chave, QR Code, XML e impressão 80mm.
+                  <span className="font-semibold text-foreground">Teste real na SEFAZ MS (Homologação):</span> Verifica conexão mTLS ao vivo e emite NFC-e de teste (Modelo 65) transmitida direto para a SEFAZ MS.
+                  {statusSefazMsg && (
+                    <p className={cn('mt-1 font-semibold', statusSefazMsg.ok ? 'text-emerald-600' : 'text-destructive')}>
+                      {statusSefazMsg.texto}
+                    </p>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={handleTestarNfceHomologacao}
-                  disabled={testandoNfce}
-                  className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
-                >
-                  {testandoNfce ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-                  {testandoNfce ? 'Emitindo Teste...' : 'Testar Cupom Fiscal (Homologação)'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleTestarStatusSefaz('65')}
+                    disabled={testandoStatusSefaz}
+                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-emerald-600/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 text-xs font-semibold transition-all disabled:opacity-50"
+                  >
+                    {testandoStatusSefaz ? <Loader2 size={14} className="animate-spin" /> : <Globe size={14} />}
+                    {testandoStatusSefaz ? 'Consultando...' : 'Testar Conexão SEFAZ MS'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTestarNfceHomologacao}
+                    disabled={testandoNfce}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
+                  >
+                    {testandoNfce ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                    {testandoNfce ? 'Transmitindo...' : 'Testar Cupom Fiscal (Homologação)'}
+                  </button>
+                </div>
               </div>
             </div>
           )}

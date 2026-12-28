@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   calcularDvChave,
   gerarChaveAcesso,
@@ -23,6 +23,11 @@ vi.mock('@/integrations/supabase/client', () => ({
 describe('Cupom Fiscal (NFC-e Modelo 65) em Homologação', () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.stubEnv('VITE_SEFAZ_BRIDGE_URL', '');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   const baseDados: NFeVendaData = {
@@ -236,5 +241,28 @@ describe('Cupom Fiscal (NFC-e Modelo 65) em Homologação', () => {
     await expect(
       emitirDocumentoFiscal({ ...devolucaoDados, chaveReferenciada: '' })
     ).rejects.toThrow(/44 dígitos/i);
+  });
+
+  it('rejeita emissão e não simula protocolo quando a ponte SEFAZ MS retorna rejeição', async () => {
+    vi.stubEnv('VITE_SEFAZ_BRIDGE_URL', 'https://sefaz.exemplo.test');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          autorizada: false,
+          cStat: '539',
+          xMotivo: 'Duplicidade de NF-e',
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    try {
+      await expect(emitirDocumentoFiscal(baseDados)).rejects.toThrow(/SEFAZ MS \[539\]: Duplicidade de NF-e/);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      fetchSpy.mockRestore();
+    }
   });
 });

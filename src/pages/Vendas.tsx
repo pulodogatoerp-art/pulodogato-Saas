@@ -233,7 +233,10 @@ export default function Vendas() {
           nomeFantasia: config?.['empresa_nome_fantasia'] || 'G Autopeças & Acessórios',
           ie: config?.['empresa_ie'] || 'ISENTO',
           endereco: config?.['empresa_endereco'] || 'Rua Principal',
+          numero: config?.['empresa_numero'] || 'S/N',
+          bairro: config?.['empresa_bairro'] || 'Centro',
           cidade: config?.['empresa_cidade'] || 'Campo Grande',
+          cmun: config?.['empresa_cmun'] || '5002704',
           uf: config?.['empresa_uf'] || 'MS',
           cep: config?.['empresa_cep'] || '79000-000',
           telefone: config?.['empresa_telefone'] || '',
@@ -320,6 +323,9 @@ export default function Vendas() {
         justificativa: just,
         ambiente,
         tokenFocus: config?.['nfe_focus_token'],
+        protocoloAutorizacao: nfeRecord?.protocoloAutorizacao || venda.nfe_protocolo || '',
+        cnpjEmitente: config?.['empresa_cnpj'] || '',
+        uf: config?.['empresa_uf'] || 'MS',
       });
 
       queryClient.invalidateQueries({ queryKey: ['vendas'] });

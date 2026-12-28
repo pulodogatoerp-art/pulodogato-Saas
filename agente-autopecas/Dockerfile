@@ -11,7 +11,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY agente_autopecas.py sefaz_dfe_bridge.py ./
+COPY agente_autopecas.py sefaz_dfe_bridge.py sefaz_emissao.py ./
 
 RUN useradd --create-home --shell /bin/bash appuser \
     && mkdir -p /app/.local-certs \

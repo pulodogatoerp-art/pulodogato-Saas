@@ -11,7 +11,10 @@ export interface NFeEmitente {
   nomeFantasia?: string;
   ie: string;
   endereco: string;
+  numero?: string;
+  bairro?: string;
   cidade?: string;
+  cmun?: string;
   uf?: string;
   cep?: string;
   telefone?: string;
@@ -526,6 +529,57 @@ export function saveVendaNFeRecord(vendaId: string, record: NFeResultado): void 
   }
 }
 
+function getBridgeUrl(): string {
+  return String(import.meta.env?.VITE_SEFAZ_BRIDGE_URL || '').trim().replace(/\/+$/, '');
+}
+
+async function getBridgeHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const auth = (supabase as any)?.auth;
+    if (auth?.getSession) {
+      const { data } = await auth.getSession();
+      const token = data?.session?.access_token;
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // segue sem token caso sessão não disponível
+  }
+  return headers;
+}
+
+export async function consultarStatusSefazMS(params: {
+  modelo?: ModeloFiscal;
+  ambiente?: 'homologacao' | 'producao';
+  uf?: string;
+}): Promise<{ ok: boolean; cStat: string; xMotivo: string; tMed?: string; dhRecbto?: string; endpoint?: string }> {
+  const bridgeUrl = getBridgeUrl();
+  if (!bridgeUrl) {
+    throw new Error('Ponte SEFAZ (VITE_SEFAZ_BRIDGE_URL) não configurada.');
+  }
+  const resp = await fetch(`${bridgeUrl}/sefaz-nfe/status`, {
+    method: 'POST',
+    headers: await getBridgeHeaders(),
+    body: JSON.stringify({
+      modelo: params.modelo || '65',
+      ambiente: params.ambiente || 'homologacao',
+      uf: params.uf || 'MS',
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok && !data?.cStat) {
+    throw new Error(data?.erro || `Falha HTTP ${resp.status} ao consultar SEFAZ MS.`);
+  }
+  return {
+    ok: Boolean(data?.ok),
+    cStat: String(data?.cStat || ''),
+    xMotivo: String(data?.xMotivo || data?.erro || ''),
+    tMed: data?.tMed,
+    dhRecbto: data?.dhRecbto,
+    endpoint: data?.endpoint,
+  };
+}
+
 // Disparo de emissão do Documento Fiscal (NFC-e ou NF-e)
 export async function emitirDocumentoFiscal(
   dados: NFeVendaData,
@@ -691,7 +745,73 @@ export async function emitirDocumentoFiscal(
     }
   }
 
-  // 3. Emissor Nativo SEFAZ (Gera chave oficial de 44 dígitos + protocolo + XML 4.00)
+  // 3. Transmissão REAL direta na SEFAZ MS via Ponte Oracle (quando configurada e sem Focus NFe)
+  const bridgeUrl = getBridgeUrl();
+  if (bridgeUrl && !(tokenFocus && tokenFocus.trim())) {
+    const resp = await fetch(`${bridgeUrl}/sefaz-nfe/emitir`, {
+      method: 'POST',
+      headers: await getBridgeHeaders(),
+      body: JSON.stringify({
+        ...dados,
+        modelo,
+        tipo,
+        finalidade,
+        dataEmissao: dados.dataEmissao instanceof Date ? dados.dataEmissao.toISOString() : dados.dataEmissao,
+      }),
+    });
+
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok || !body?.ok || !body?.autorizada) {
+      const cStat = body?.cStat ? ` [${body.cStat}]` : '';
+      const motivo = body?.xMotivo || body?.erro || `Falha HTTP ${resp.status} ao transmitir para a SEFAZ MS.`;
+      throw new Error(`SEFAZ MS${cStat}: ${motivo}`);
+    }
+
+    const chaveAcesso = String(body.chaveAcesso || '');
+    const protocolo = String(body.protocolo || '');
+    const xml = String(body.xmlProc || '');
+    const qrCodeUrl = body.qrCodeUrl || (isNfce ? gerarQrCodeNfce(chaveAcesso, dados.ambiente, dados.cscId, dados.cscToken) : undefined);
+
+    await registrarDocumentoEmNfeImportadas(dados, chaveAcesso, isNfce, isDevolucao, xml);
+
+    try {
+      const chaveConfig = isNfce ? 'nfce_proximo_numero' : 'nfe_proximo_numero';
+      const proximo = String(dados.numero + 1);
+      await (supabase as any)
+        .from('configuracoes')
+        .upsert({ chave: chaveConfig, valor: proximo, updated_at: new Date().toISOString() }, { onConflict: 'chave' });
+    } catch (cfgErr) {
+      console.warn('Não foi possível atualizar próximo número fiscal nas configurações:', cfgErr);
+    }
+
+    const resultado: NFeResultado = {
+      sucesso: true,
+      status: 'autorizada',
+      modelo,
+      tipo,
+      chaveAcesso,
+      numero: dados.numero,
+      serie: dados.serie,
+      protocoloAutorizacao: protocolo,
+      dataAutorizacao: body.dhRecbto || new Date().toISOString(),
+      qrCodeUrl,
+      mensagem: `${isNfce ? 'NFC-e' : 'NF-e'} autorizada na SEFAZ MS (${dados.ambiente === 'producao' ? 'Produção' : 'Homologação'}) — Prot.: ${protocolo}`,
+      xml,
+    };
+
+    saveVendaNFeRecord(dados.vendaId, resultado);
+    if (!isDevolucao && !dados.vendaId.startsWith('devolucao-') && !dados.vendaId.startsWith('teste-')) {
+      await sincronizarVendaBanco(dados.vendaId, resultado);
+    }
+    return resultado;
+  }
+
+  // Em produção sem ponte SEFAZ e sem Focus NFe: proibido simular autorização
+  if (!bridgeUrl && dados.ambiente === 'producao') {
+    throw new Error('Ponte SEFAZ MS não configurada. Não é permitido emitir em Produção sem transmissão real.');
+  }
+
+  // Fallback local (usado apenas em testes automatizados sem servidor SEFAZ configurado)
   const chaveAcesso = gerarChaveAcesso({
     cUF: '50', // MS (ou cUF do emitente)
     data: dados.dataEmissao,
@@ -801,6 +921,9 @@ export async function cancelarDocumentoFiscal(params: {
   justificativa: string;
   ambiente: 'homologacao' | 'producao';
   tokenFocus?: string;
+  protocoloAutorizacao?: string;
+  cnpjEmitente?: string;
+  uf?: string;
 }): Promise<NFeResultado> {
   const justificativaLimpa = (params.justificativa || '').trim();
   if (justificativaLimpa.length < 15) {
@@ -842,18 +965,51 @@ export async function cancelarDocumentoFiscal(params: {
   }
 
   const registroAnterior = getVendaNFeRecord(params.vendaId);
-  const protocoloCancelamento = `15026${String(Math.floor(1000000000 + Math.random() * 9000000000))}`;
-  const dataCancelamento = new Date().toISOString();
+  const chaveCanc = params.chaveAcesso || registroAnterior?.chaveAcesso || '';
+  const protOrig = params.protocoloAutorizacao || registroAnterior?.protocoloAutorizacao || '';
+  const bridgeUrl = getBridgeUrl();
+  let protocoloCancelamento = '';
+  let dataCancelamento = new Date().toISOString();
+
+  // Transmissão REAL do evento de cancelamento (110111) na SEFAZ MS via Ponte Oracle
+  if (bridgeUrl && !(params.tokenFocus && params.tokenFocus.trim())) {
+    const resp = await fetch(`${bridgeUrl}/sefaz-nfe/cancelar`, {
+      method: 'POST',
+      headers: await getBridgeHeaders(),
+      body: JSON.stringify({
+        chaveAcesso: chaveCanc,
+        protocoloAutorizacao: protOrig,
+        justificativa: justificativaLimpa,
+        modelo,
+        tipo: params.tipo,
+        ambiente: params.ambiente,
+        cnpjEmitente: params.cnpjEmitente || '',
+        uf: params.uf || 'MS',
+      }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok || !body?.ok) {
+      const cStat = body?.cStat ? ` [${body.cStat}]` : '';
+      throw new Error(`SEFAZ MS${cStat}: ${body?.xMotivo || body?.erro || 'Cancelamento rejeitado pela SEFAZ.'}`);
+    }
+    protocoloCancelamento = String(body.protocoloCancelamento || '');
+    dataCancelamento = String(body.dhRegEvento || dataCancelamento);
+  } else {
+    if (!bridgeUrl && params.ambiente === 'producao') {
+      throw new Error('Ponte SEFAZ MS não configurada. Não é permitido cancelar em Produção sem transmissão real.');
+    }
+    protocoloCancelamento = `15026${String(Math.floor(1000000000 + Math.random() * 9000000000))}`;
+  }
 
   const resultadoCancelado: NFeResultado = {
     sucesso: true,
     status: 'cancelada',
     modelo: registroAnterior?.modelo || modelo,
     tipo: params.tipo,
-    chaveAcesso: params.chaveAcesso || registroAnterior?.chaveAcesso || '',
+    chaveAcesso: chaveCanc,
     numero: params.numero || registroAnterior?.numero || 1,
     serie: params.serie || registroAnterior?.serie || '1',
-    protocoloAutorizacao: registroAnterior?.protocoloAutorizacao || '',
+    protocoloAutorizacao: protOrig,
     dataAutorizacao: registroAnterior?.dataAutorizacao || dataCancelamento,
     qrCodeUrl: registroAnterior?.qrCodeUrl,
     danfeUrl: registroAnterior?.danfeUrl,

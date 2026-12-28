@@ -39,6 +39,11 @@ try:
 except ImportError:  # pragma: no cover
     sefaz_dfe_bridge = None  # type: ignore[assignment]
 
+try:
+    import sefaz_emissao
+except ImportError:  # pragma: no cover
+    sefaz_emissao = None  # type: ignore[assignment]
+
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -58,6 +63,7 @@ _ROLE_CACHE: dict[str, tuple[float, set[str]]] = {}
 _ROLE_CACHE_LOCK = threading.Lock()
 _JWT_CACHE_TTL_S = 60.0
 _SEFAZ_READ_ROLES = {"admin", "estoque", "vendedor"}
+_SEFAZ_EMISSAO_ROLES = {"admin", "vendedor", "caixa"}
 MAX_BODY_BYTES = 15 * 1024 * 1024
 MAX_PDF_BYTES = 10 * 1024 * 1024
 _RATE_BUCKETS: dict[str, list[float]] = {}
@@ -993,6 +999,7 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
                         "pypdf_available": has_pypdf,
                         "sefaz_dfe_available": bool(sefaz_dfe_bridge and sefaz_dfe_bridge.CRYPTOGRAPHY_AVAILABLE),
+                        "sefaz_emissao_available": bool(sefaz_emissao and sefaz_dfe_bridge and sefaz_dfe_bridge.CRYPTOGRAPHY_AVAILABLE),
                         "a1_vault_configured": bool(sefaz_dfe_bridge and sefaz_dfe_bridge.tem_cofre_a1()),
                         "auth_required": require_auth,
                     },
@@ -1031,6 +1038,12 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                     if route != "/sefaz-dfe/salvar-certificado" and not (caller_roles & _SEFAZ_READ_ROLES):
                         _log_security_event("rbac_denied", ip=client_ip, route=route, status=403)
                         self._send_json(403, {"ok": False, "erro": "Sem permissão para consultar a SEFAZ."})
+                        return
+                elif route.startswith("/sefaz-nfe/"):
+                    caller_roles = _obter_roles_supabase(caller_uid, auth_header)
+                    if not (caller_roles & _SEFAZ_EMISSAO_ROLES):
+                        _log_security_event("rbac_denied", ip=client_ip, route=route, status=403)
+                        self._send_json(403, {"ok": False, "erro": "Sem permissão para emitir ou cancelar documentos fiscais."})
                         return
 
             raw_len = (self.headers.get("Content-Length") or "0").strip()
@@ -1133,6 +1146,36 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                 except Exception as exc:
                     _log_security_event("sefaz_bridge_error", ip=client_ip, route=route, status=500, error_type=type(exc).__name__)
                     self._send_json(500, {"ok": False, "erro": "Erro interno ao processar a solicitação."})
+                return
+
+            if route in ("/sefaz-nfe/status", "/sefaz-nfe/emitir", "/sefaz-nfe/cancelar", "/sefaz-nfe/consultar"):
+                if not sefaz_emissao:
+                    self._send_json(501, {"ok": False, "erro": "Módulo sefaz_emissao indisponível no servidor."})
+                    return
+                try:
+                    payload = json.loads(raw_body.decode("utf-8") or "{}")
+                    if not isinstance(payload, dict):
+                        payload = {}
+                    payload["_is_admin"] = bool("admin" in caller_roles) if require_auth else True
+                    if route == "/sefaz-nfe/status":
+                        res = sefaz_emissao.status_servico_sefaz(payload)
+                        self._send_json(200, res)
+                    elif route == "/sefaz-nfe/emitir":
+                        res = sefaz_emissao.emitir_nfe_sefaz(payload)
+                        self._send_json(200 if res.get("ok") else 422, res)
+                    elif route == "/sefaz-nfe/cancelar":
+                        res = sefaz_emissao.cancelar_nfe_sefaz(payload)
+                        self._send_json(200 if res.get("ok") else 422, res)
+                    else:
+                        res = sefaz_emissao.consultar_protocolo_sefaz(payload)
+                        self._send_json(200 if res.get("ok") else 422, res)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "erro": str(exc)})
+                except FileNotFoundError as exc:
+                    self._send_json(404, {"ok": False, "erro": str(exc)})
+                except Exception as exc:
+                    _log_security_event("sefaz_emissao_error", ip=client_ip, route=route, status=500, error_type=type(exc).__name__)
+                    self._send_json(500, {"ok": False, "erro": "Erro interno ao transmitir para a SEFAZ MS."})
                 return
 
             self._send_json(404, {"ok": False, "erro": "Rota não encontrada."})

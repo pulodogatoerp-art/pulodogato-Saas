@@ -600,5 +600,210 @@ class TestBridgeAuthAndCors(unittest.TestCase):
             server.server_close()
 
 
+class TestSefazEmissaoMS(unittest.TestCase):
+    def _gerar_creds_teste(self) -> dict:
+        from datetime import datetime, timedelta, timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PULO DO GATO TESTE")])
+        now = datetime.now(timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=365))
+            .sign(key, hashes.SHA256())
+        )
+        return {
+            "private_key": key,
+            "cert_chain_pem": cert.public_bytes(serialization.Encoding.PEM),
+            "key_pem": key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ),
+            "cert_der_b64": base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode("ascii"),
+            "_cert": cert,
+        }
+
+    def _payload_nfce_base(self) -> dict:
+        return {
+            "modelo": "65",
+            "tipo": "nfce",
+            "ambiente": "homologacao",
+            "serie": "1",
+            "numero": 9,
+            "formaPagamento": "PIX",
+            "freteValor": 0,
+            "totalProdutos": 100.0,
+            "totalVenda": 90.0,
+            "cscId": "000001",
+            "cscToken": "ffa0a4ef9c0175f8e08893a1b45c5ef39661",
+            "emitente": {
+                "cnpj": "64514013000161",
+                "razaoSocial": "G AUTOPECAS LTDA",
+                "nomeFantasia": "G AUTOPECAS",
+                "ie": "281234567",
+                "endereco": "Rua Principal",
+                "numero": "100",
+                "bairro": "Centro",
+                "cidade": "Campo Grande",
+                "cmun": "5002704",
+                "uf": "MS",
+                "cep": "79000000",
+                "regimeTributario": "1",
+            },
+            "destinatario": {"nome": "CONSUMIDOR FINAL"},
+            "itens": [
+                {
+                    "codigo": "P1",
+                    "descricao": "FILTRO DE OLEO",
+                    "ncm": "84212300",
+                    "cfop": "5102",
+                    "unidade": "UN",
+                    "quantidade": 1,
+                    "valorUnitario": 100.0,
+                    "valorTotal": 100.0,
+                }
+            ],
+        }
+
+    def test_build_nfe_assinada_nfce_ordem_tags_homologacao_e_desconto(self):
+        import sefaz_emissao as emi
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        creds = self._gerar_creds_teste()
+        doc = emi.build_nfe_assinada(
+            self._payload_nfce_base(),
+            config_map={},
+            private_key=creds["private_key"],
+            cert_der_b64=creds["cert_der_b64"],
+            c_nf="12345678",
+        )
+        xml = doc["nfe_xml"]
+        self.assertIn(emi.HOMOLOG_XPROD_NFCE, xml)
+        self.assertIn("<vDesc>10.00</vDesc>", xml)
+        self.assertIn("<vNF>90.00</vNF>", xml)
+        self.assertIn("<tPag>17</tPag>", xml)
+        self.assertIn("<card><tpIntegra>2</tpIntegra></card>", xml)
+
+        # Ordem estrita XSD 4.00: infNFe -> infNFeSupl -> Signature
+        pos_inf = xml.index("</infNFe>")
+        pos_supl = xml.index("<infNFeSupl>")
+        pos_sig = xml.index("<Signature ")
+        self.assertLess(pos_inf, pos_supl)
+        self.assertLess(pos_supl, pos_sig)
+
+        # Verifica assinatura RSA-SHA1 sobre <SignedInfo>
+        si_start = xml.index("<SignedInfo ")
+        si_end = xml.index("</SignedInfo>") + len("</SignedInfo>")
+        signed_info = xml[si_start:si_end]
+        sv_start = xml.index("<SignatureValue>") + len("<SignatureValue>")
+        sv_end = xml.index("</SignatureValue>")
+        sig_bytes = base64.b64decode(xml[sv_start:sv_end])
+        creds["_cert"].public_key().verify(sig_bytes, signed_info.encode("utf-8"), padding.PKCS1v15(), hashes.SHA1())
+
+    def test_emitir_nfe_sefaz_autorizacao_e_rejeicao_real(self):
+        import sefaz_emissao as emi
+
+        creds = self._gerar_creds_teste()
+        soap_ok = (
+            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"><soap:Body>'
+            '<retEnviNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">'
+            "<cStat>104</cStat><xMotivo>Lote processado</xMotivo>"
+            '<protNFe versao="4.00"><infProt><tpAmb>2</tpAmb><verAplic>MS4</verAplic>'
+            "<chNFe>50261264514013000161650010000000091123456780</chNFe>"
+            "<dhRecbto>2026-12-28T15:00:00-04:00</dhRecbto><nProt>150260000012345</nProt>"
+            "<cStat>100</cStat><xMotivo>Autorizado o uso da NFC-e</xMotivo></infProt></protNFe>"
+            "</retEnviNFe></soap:Body></soap:Envelope>"
+        )
+        soap_rej = (
+            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"><soap:Body>'
+            '<retEnviNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">'
+            "<cStat>104</cStat><xMotivo>Lote processado</xMotivo>"
+            '<protNFe versao="4.00"><infProt><cStat>539</cStat>'
+            "<xMotivo>Rejeicao: Duplicidade de NF-e com diferenca na Chave de Acesso</xMotivo>"
+            "</infProt></protNFe></retEnviNFe></soap:Body></soap:Envelope>"
+        )
+
+        with (
+            patch.object(dfe, "_carregar_config_supabase", return_value=("", {}, {})),
+            patch.object(dfe, "carregar_certificado_a1", return_value=creds),
+            patch.object(dfe, "post_soap_http11", return_value=soap_ok),
+        ):
+            res_ok = emi.emitir_nfe_sefaz(self._payload_nfce_base())
+        self.assertTrue(res_ok["ok"])
+        self.assertTrue(res_ok["autorizada"])
+        self.assertEqual(res_ok["cStat"], "100")
+        self.assertEqual(res_ok["protocolo"], "150260000012345")
+        self.assertIn("<nfeProc ", res_ok["xmlProc"])
+
+        with (
+            patch.object(dfe, "_carregar_config_supabase", return_value=("", {}, {})),
+            patch.object(dfe, "carregar_certificado_a1", return_value=creds),
+            patch.object(dfe, "post_soap_http11", return_value=soap_rej),
+        ):
+            res_rej = emi.emitir_nfe_sefaz(self._payload_nfce_base())
+        self.assertFalse(res_rej["ok"])
+        self.assertFalse(res_rej["autorizada"])
+        self.assertEqual(res_rej["cStat"], "539")
+        self.assertEqual(res_rej["xmlProc"], "")
+
+    def test_cancelar_e_status_sefaz_ms(self):
+        import sefaz_emissao as emi
+
+        creds = self._gerar_creds_teste()
+        soap_status = (
+            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"><soap:Body>'
+            '<retConsStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">'
+            "<cStat>107</cStat><xMotivo>Servico em Operacao</xMotivo><tMed>1</tMed>"
+            "</retConsStatServ></soap:Body></soap:Envelope>"
+        )
+        soap_canc = (
+            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"><soap:Body>'
+            '<retEnvEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">'
+            '<retEvento versao="1.00"><infEvento><cStat>135</cStat>'
+            "<xMotivo>Evento registrado e vinculado a NF-e</xMotivo>"
+            "<nProt>150260000099999</nProt></infEvento></retEvento>"
+            "</retEnvEvento></soap:Body></soap:Envelope>"
+        )
+
+        with (
+            patch.object(dfe, "_carregar_config_supabase", return_value=("", {}, {})),
+            patch.object(dfe, "carregar_certificado_a1", return_value=creds),
+            patch.object(dfe, "post_soap_http11", return_value=soap_status),
+        ):
+            st = emi.status_servico_sefaz({"modelo": "65", "ambiente": "homologacao"})
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["cStat"], "107")
+
+        with (
+            patch.object(dfe, "_carregar_config_supabase", return_value=("", {}, {})),
+            patch.object(dfe, "carregar_certificado_a1", return_value=creds),
+            patch.object(dfe, "post_soap_http11", return_value=soap_canc),
+        ):
+            canc = emi.cancelar_nfe_sefaz(
+                {
+                    "chaveAcesso": "50261264514013000161650010000000091123456780",
+                    "protocoloAutorizacao": "150260000012345",
+                    "justificativa": "Cancelamento de teste em homologacao SEFAZ MS.",
+                    "cnpjEmitente": "64514013000161",
+                    "modelo": "65",
+                    "ambiente": "homologacao",
+                }
+            )
+        self.assertTrue(canc["ok"])
+        self.assertEqual(canc["cStat"], "135")
+        self.assertEqual(canc["protocoloCancelamento"], "150260000099999")
+
+
 if __name__ == "__main__":
     unittest.main()
