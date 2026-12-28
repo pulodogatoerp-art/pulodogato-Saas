@@ -694,6 +694,7 @@ class TestSefazEmissaoMS(unittest.TestCase):
         )
         xml = doc["nfe_xml"]
         self.assertIn(emi.HOMOLOG_XPROD_NFCE, xml)
+        self.assertTrue(doc["qr_code_url"].startswith("http://www.dfe.ms.gov.br/nfce/qrcode?p="))
         self.assertIn("<vDesc>10.00</vDesc>", xml)
         self.assertIn("<vNF>90.00</vNF>", xml)
         self.assertIn("<tPag>17</tPag>", xml)

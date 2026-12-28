@@ -76,7 +76,7 @@ SOAP_ACTIONS_400: dict[str, str] = {
     "evento": "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF",
 }
 
-URL_QRCODE_MS = "https://www.dfe.ms.gov.br/nfce/qrcode"
+URL_QRCODE_MS = "http://www.dfe.ms.gov.br/nfce/qrcode"
 URL_CHAVE_MS = "http://www.dfe.ms.gov.br/nfce/consulta"
 HOMOLOG_XPROD_NFCE = "NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"
 HOMOLOG_XNOME_DEST = "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"
