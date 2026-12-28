@@ -91,8 +91,6 @@ def _escape_xml(value: Any) -> str:
         txt.replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
-        .replace('"', "&quot;")
-        .replace("'", "&apos;")
     )
 
 
@@ -248,11 +246,12 @@ def _montar_icms_item(csosn_ou_cst: str, crt: str, is_devolucao: bool) -> str:
 
 
 def assinar_inf_nfe(inf_nfe_xml: str, chave_acesso: str, private_key: Any, cert_der_b64: str) -> str:
-    """Assina `<infNFe>` com XMLDSig RSA-SHA1 C14N estrito (sem tags auto-fechadas)."""
+    """Assina `<infNFe>` com XMLDSig RSA-SHA1 C14N estrito (ordem de atributos + canonicalização W3C)."""
     if not CRYPTOGRAPHY_AVAILABLE:
         raise RuntimeError("Biblioteca 'cryptography' necessária para assinar NF-e/NFC-e.")
 
-    digest_b64 = base64.b64encode(hashlib.sha1(inf_nfe_xml.encode("utf-8")).digest()).decode("ascii")
+    inf_nfe_c14n = ET.canonicalize(inf_nfe_xml)
+    digest_b64 = base64.b64encode(hashlib.sha1(inf_nfe_c14n.encode("utf-8")).digest()).decode("ascii")
     signed_info = (
         '<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">'
         '<CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></CanonicalizationMethod>'
@@ -267,15 +266,16 @@ def assinar_inf_nfe(inf_nfe_xml: str, chave_acesso: str, private_key: Any, cert_
         "</Reference>"
         "</SignedInfo>"
     )
+    signed_info_c14n = ET.canonicalize(signed_info)
     signature_raw = private_key.sign(
-        signed_info.encode("utf-8"),
+        signed_info_c14n.encode("utf-8"),
         padding.PKCS1v15(),
         hashes.SHA1(),
     )
     signature_b64 = base64.b64encode(signature_raw).decode("ascii")
     return (
         '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">'
-        f"{signed_info}"
+        f"{signed_info_c14n}"
         f"<SignatureValue>{signature_b64}</SignatureValue>"
         f"<KeyInfo><X509Data><X509Certificate>{cert_der_b64}</X509Certificate></X509Data></KeyInfo>"
         "</Signature>"
@@ -565,7 +565,7 @@ def build_nfe_assinada(
     inf_adic_xml = f"<infAdic><infCpl>{_escape_xml(inf_cpl_raw)}</infCpl></infAdic>"
 
     inf_nfe_xml = (
-        f'<infNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00" Id="NFe{chave}">'
+        f'<infNFe xmlns="http://www.portalfiscal.inf.br/nfe" Id="NFe{chave}" versao="4.00">'
         "<ide>"
         f"<cUF>{c_uf}</cUF>"
         f"<cNF>{c_nf_usado}</cNF>"
@@ -876,7 +876,8 @@ def cancelar_nfe_sefaz(payload: dict[str, Any]) -> dict[str, Any]:
         "</infEvento>"
     )
 
-    digest_b64 = base64.b64encode(hashlib.sha1(inf_evento.encode("utf-8")).digest()).decode("ascii")
+    inf_evento_c14n = ET.canonicalize(inf_evento)
+    digest_b64 = base64.b64encode(hashlib.sha1(inf_evento_c14n.encode("utf-8")).digest()).decode("ascii")
     signed_info = (
         '<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">'
         '<CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></CanonicalizationMethod>'
@@ -891,15 +892,16 @@ def cancelar_nfe_sefaz(payload: dict[str, Any]) -> dict[str, Any]:
         "</Reference>"
         "</SignedInfo>"
     )
+    signed_info_c14n = ET.canonicalize(signed_info)
     signature_raw = creds["private_key"].sign(
-        signed_info.encode("utf-8"),
+        signed_info_c14n.encode("utf-8"),
         padding.PKCS1v15(),
         hashes.SHA1(),
     )
     signature_b64 = base64.b64encode(signature_raw).decode("ascii")
     signature_xml = (
         '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">'
-        f"{signed_info}"
+        f"{signed_info_c14n}"
         f"<SignatureValue>{signature_b64}</SignatureValue>"
         f"<KeyInfo><X509Data><X509Certificate>{creds['cert_der_b64']}</X509Certificate></X509Data></KeyInfo>"
         "</Signature>"

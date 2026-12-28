@@ -676,13 +676,17 @@ class TestSefazEmissaoMS(unittest.TestCase):
         }
 
     def test_build_nfe_assinada_nfce_ordem_tags_homologacao_e_desconto(self):
+        import hashlib
+        import xml.etree.ElementTree as ET
         import sefaz_emissao as emi
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding
 
         creds = self._gerar_creds_teste()
+        payload = self._payload_nfce_base()
+        payload["emitente"]["razaoSocial"] = "G AUTOPECAS & ACESSORIOS'S LTDA"
         doc = emi.build_nfe_assinada(
-            self._payload_nfce_base(),
+            payload,
             config_map={},
             private_key=creds["private_key"],
             cert_der_b64=creds["cert_der_b64"],
@@ -702,10 +706,23 @@ class TestSefazEmissaoMS(unittest.TestCase):
         self.assertLess(pos_inf, pos_supl)
         self.assertLess(pos_supl, pos_sig)
 
-        # Verifica assinatura RSA-SHA1 sobre <SignedInfo>
+        # Valida C14N estrito e DigestValue exato de <infNFe> (evita Rejeição 297)
+        inf_start = xml.index("<infNFe ")
+        inf_end = pos_inf + len("</infNFe>")
+        inf_nfe = xml[inf_start:inf_end]
+        inf_nfe_c14n = ET.canonicalize(inf_nfe)
+        self.assertEqual(inf_nfe, inf_nfe_c14n)
+        dv_start = xml.index("<DigestValue>") + len("<DigestValue>")
+        dv_end = xml.index("</DigestValue>")
+        dv_xml = xml[dv_start:dv_end]
+        dv_esperado = base64.b64encode(hashlib.sha1(inf_nfe_c14n.encode("utf-8")).digest()).decode("ascii")
+        self.assertEqual(dv_xml, dv_esperado)
+
+        # Verifica assinatura RSA-SHA1 sobre <SignedInfo> canonicalizado
         si_start = xml.index("<SignedInfo ")
         si_end = xml.index("</SignedInfo>") + len("</SignedInfo>")
         signed_info = xml[si_start:si_end]
+        self.assertEqual(signed_info, ET.canonicalize(signed_info))
         sv_start = xml.index("<SignatureValue>") + len("<SignatureValue>")
         sv_end = xml.index("</SignatureValue>")
         sig_bytes = base64.b64decode(xml[sv_start:sv_end])
