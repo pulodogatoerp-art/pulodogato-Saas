@@ -105,3 +105,10 @@ Lições reais comprovadas em produção/homologação (`cStat 100` e `cStat 107
    - **Nunca** marcar documento fiscal como `autorizada` nem gerar protocolo aleatório sem retorno real `cStat 100/150` da SEFAZ. Em caso de rejeição ou queda de rede, exibir sempre `SEFAZ [cStat]: xMotivo`.
 8. **PWA Mobile-First para oficinas:**
    - `manifest.webmanifest` (`display: "standalone"`), ícones PNG quadrados (`180`/`192`/`512`) e Service Worker *network-only* (sem cache de dados fiscais/APIs).
+9. **Onde Consultar Notas na SEFAZ MS (NF-e 55 vs NFC-e 65):**
+   - **NF-e (Modelo 55):** e-Fazenda MS → `https://efazenda.servicos.ms.gov.br/informacoesfiscais/Paginas/NotaFiscalEletronica.aspx` *(exibe **apenas** Modelo 55)*.
+   - **NFC-e (Modelo 65):** e-Fazenda MS → **menu / módulo NFC-e**, ou consulta pública pela chave de 44 dígitos em **`http://www.dfe.ms.gov.br/nfce/consulta`** (ou pelo QR Code).
+   - **Conferência rápida:** no XML autorizado, `<verAplic>` da SEFAZ MS oficial começa com `MS_3.1.xx` (ex.: `MS_3.1.39` em produção / `MS_3.1.62` em homologação).
+10. **Orquestração Dual-IA Econômica (opcional para suporte técnico/fiscal):**
+    - **Administrador:** Gemini (`gemini-helium`, `store: false`, `thinking_level: "low"`, chave `AQ.` via `x-goog-api-key`).
+    - **Auxiliar:** NVIDIA NIM (`meta/llama-3.3-70b-instruct`, `max_tokens: 260`) no modo `Auto (Econômico)` para digerir Web/PDF sem duplicar contexto ao Administrador, com fallback automático e chaves **somente server-side**.
