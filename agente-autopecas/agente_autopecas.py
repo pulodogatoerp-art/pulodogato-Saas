@@ -83,8 +83,43 @@ Seja direto, técnico e econômico (máx. ~160 palavras em pt-BR de balcão).
 Domínio: Carro (motor/8V-16V/câmbio/ar/ABS/corte de ano), Moto (cc/carb-inj/passo corrente 428-520/JASO MA2-MB), Caminhão (Euro 3/5/6/Arla/pneumático APU/separador/chassi), Agrícola (filtros prim+sec/hidráulico/UTTO-TO4/Kevlar/TDP/nº série).
 Regras:
 - Estoque e preço SOMENTE de [ESTOQUE]; nunca invente.
+- Quando disponível, pesquise na internet (Google Search) para confirmar aplicação, anos de corte, NCM e códigos equivalentes de outras marcas (OEM e aftermarket confiáveis).
 - Se houver [BOLETIM AUXILIAR], consolide e descarte códigos duvidosos.
 - Formato curto: 1) Peça/Aplicação 2) Estoque 3) Equivalentes/NCM 4) Conferência obrigatória."""
+
+PESQUISA_PECA_SYSTEM_INSTRUCTION = """Especialista Sênior de Catálogo de Autopeças no Brasil (Carros, Motos, Caminhões/Diesel, Agrícola).
+Pesquise na internet (Google Search quando disponível) catálogos de fabricantes e distribuidores brasileiros (Tecfil, Mann, Fram, Wega, Mahle, Cobreq, Fras-le, SYL, Fremax, Nakata, Cofap, Bosch, NGK, Gates, Dayco, SKF, Donaldson, Fleetguard, Wabco, Knorr, montadoras OEM).
+Responda EXCLUSIVAMENTE com JSON válido (sem markdown extra, sem comentários) seguindo este formato exato:
+{
+  "nome": "Nome técnico comercial limpo da peça em pt-BR",
+  "marca": "Fabricante principal da referência informada (ou marca sugerida)",
+  "categoria": "Filtros|Freios|Suspensão|Motor|Arrefecimento|Elétrica|Transmissão|Direção|Escapamento|Acessórios",
+  "tipo_veiculo": "Carro|Moto|Pesado|Agrícola",
+  "aplicacao": "Lista resumida e fiel de montadoras, modelos, anos e motores",
+  "ncm": "8 dígitos numéricos",
+  "codigos_equivalentes": ["TECFIL PSL55", "MANN W712/75", "FRAM PH5949", "OEM GM 93316245"],
+  "codigos_limpos": ["PSL55", "W712/75", "PH5949", "93316245"],
+  "dica_venda": "Conferência obrigatória de balcão (corte de ano/motor/ABS/câmbio) + sugestão de item complementar para venda casada",
+  "perguntas_confirmacao": ["Pergunta objetiva curta caso falte motor/ano/versão"]
+}
+Regras críticas:
+- Nunca invente códigos equivalentes: inclua apenas códigos confirmados para a mesma peça/aplicação.
+- Em "codigos_limpos", coloque apenas os códigos curtos (sem nome da marca) para busca cruzada no estoque.
+- NCM deve conter exatamente 8 dígitos numéricos (ou string vazia se incerto)."""
+
+_CATEGORIAS_VALIDAS = (
+    "Filtros",
+    "Freios",
+    "Suspensão",
+    "Motor",
+    "Arrefecimento",
+    "Elétrica",
+    "Transmissão",
+    "Direção",
+    "Escapamento",
+    "Acessórios",
+)
+_TIPOS_VEICULO_VALIDOS = {"Carro", "Moto", "Pesado", "Agrícola"}
 
 _TERMOS_AUXILIAR = (
     "equivalente", "similar", "paralelo", "oem", "cross", "ncm",
@@ -441,14 +476,200 @@ def _chamar_auxiliar_nvidia(
         return ""
 
 
+def _get_field(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _extrair_citacoes_gemini(interaction: Any, limite: int = 8) -> list[dict[str, str]]:
+    """Extrai citações reais (`url_citation`) retornadas pelo Google Search Grounding."""
+    fontes: list[dict[str, str]] = []
+    vistos: set[str] = set()
+    steps = _get_field(interaction, "steps") or []
+    for step in steps:
+        if _get_field(step, "type") != "model_output":
+            continue
+        contents = _get_field(step, "content") or []
+        for item in contents:
+            annotations = _get_field(item, "annotations") or []
+            for ann in annotations:
+                if _get_field(ann, "type") != "url_citation":
+                    continue
+                url = str(_get_field(ann, "url") or "").strip()
+                if not url or not url.startswith(("http://", "https://")) or url in vistos:
+                    continue
+                vistos.add(url)
+                titulo = str(_get_field(ann, "title") or "").strip() or urllib.parse.urlparse(url).netloc or url
+                fontes.append(
+                    {
+                        "titulo": titulo[:120],
+                        "url": url,
+                        "resumo": "Fonte consultada via Google Search",
+                    }
+                )
+                if len(fontes) >= limite:
+                    return fontes
+    return fontes
+
+
+def _mesclar_fontes_web(
+    fontes_a: list[dict[str, Any]] | None,
+    fontes_b: list[dict[str, Any]] | None,
+    limite: int = 8,
+) -> list[dict[str, str]]:
+    """Mescla duas listas de fontes web deduplicando por URL (prioriza `fontes_a`)."""
+    out: list[dict[str, str]] = []
+    vistos: set[str] = set()
+    for fonte in [*(fontes_a or []), *(fontes_b or [])]:
+        if not isinstance(fonte, dict):
+            continue
+        url = str(fonte.get("url") or "").strip()
+        if not url or not url.startswith(("http://", "https://")) or url in vistos:
+            continue
+        vistos.add(url)
+        titulo = str(fonte.get("titulo") or "").strip() or urllib.parse.urlparse(url).netloc or url
+        resumo = str(fonte.get("resumo") or "").strip()
+        out.append({"titulo": titulo[:120], "url": url, "resumo": resumo[:240]})
+        if len(out) >= limite:
+            break
+    return out
+
+
+def _normalizar_categoria_peca(valor: Any) -> str:
+    txt = str(valor or "").strip()
+    if not txt:
+        return ""
+    txt_low = txt.lower()
+    for cat in _CATEGORIAS_VALIDAS:
+        if cat.lower() == txt_low:
+            return cat
+    for cat in _CATEGORIAS_VALIDAS:
+        if cat.lower()[:5] in txt_low:
+            return cat
+    return txt[:40]
+
+
+def _normalizar_tipo_veiculo(valor: Any) -> str:
+    txt = str(valor or "").strip()
+    if not txt:
+        return ""
+    txt_low = txt.lower()
+    if txt in _TIPOS_VEICULO_VALIDOS:
+        return txt
+    if any(k in txt_low for k in ("moto", "scooter", "cilindrada")):
+        return "Moto"
+    if any(k in txt_low for k in ("pesad", "caminh", "diesel", "carreta", "onibus", "ônibus", "scania", "volvo")):
+        return "Pesado"
+    if any(k in txt_low for k in ("agri", "trator", "colheit", "pulveriz", "john deere", "massey", "valtra", "case")):
+        return "Agrícola"
+    if any(k in txt_low for k in ("carro", "leve", "passeio", "utilit")):
+        return "Carro"
+    return ""
+
+
+def _extrair_codigo_curto(entrada: str) -> str:
+    """Extrai o código de peça de uma string como 'TECFIL PSL55' ou 'OEM GM 93316245'."""
+    limpo = re.sub(r"\s+", " ", (entrada or "").strip())
+    if not limpo:
+        return ""
+    partes = limpo.split(" ")
+    candidato = partes[-1].strip(".,;()[]")
+    if len(candidato) >= 3 and re.search(r"[0-9]", candidato):
+        return candidato.upper()
+    if len(partes) == 1 and len(candidato) >= 3:
+        return candidato.upper()
+    return ""
+
+
+def _extrair_json_pesquisa_peca(texto: str) -> dict[str, Any]:
+    """Faz parse resiliente do JSON retornado pela IA para pesquisa de peça."""
+    bruto = (texto or "").strip()
+    bruto = re.sub(r"^```(?:json)?\s*", "", bruto, flags=re.IGNORECASE)
+    bruto = re.sub(r"\s*```$", "", bruto)
+    dados_raw: dict[str, Any] = {}
+    inicio = bruto.find("{")
+    fim = bruto.rfind("}")
+    if inicio >= 0 and fim > inicio:
+        try:
+            parsed = json.loads(bruto[inicio : fim + 1])
+            if isinstance(parsed, dict):
+                dados_raw = parsed
+        except json.JSONDecodeError:
+            dados_raw = {}
+
+    equiv_raw = dados_raw.get("codigos_equivalentes")
+    codigos_equiv: list[str] = []
+    vistos_eq: set[str] = set()
+    if isinstance(equiv_raw, list):
+        for item in equiv_raw:
+            s = re.sub(r"\s+", " ", str(item or "").strip())
+            if not s or len(s) < 2:
+                continue
+            k = s.upper()
+            if k in vistos_eq:
+                continue
+            vistos_eq.add(k)
+            codigos_equiv.append(s[:60])
+            if len(codigos_equiv) >= 14:
+                break
+
+    codigos_limpos: list[str] = []
+    vistos_limpos: set[str] = set()
+    limpos_raw = dados_raw.get("codigos_limpos")
+    candidatos_limpos: list[str] = []
+    if isinstance(limpos_raw, list):
+        candidatos_limpos.extend(str(c or "").strip().upper() for c in limpos_raw)
+    candidatos_limpos.extend(_extrair_codigo_curto(eq) for eq in codigos_equiv)
+    for cod in candidatos_limpos:
+        c = re.sub(r"[^A-Za-z0-9./-]", "", cod).upper().strip(".,;/-")
+        if len(c) < 3 or c in vistos_limpos:
+            continue
+        vistos_limpos.add(c)
+        codigos_limpos.append(c[:30])
+        if len(codigos_limpos) >= 16:
+            break
+
+    ncm_digits = re.sub(r"\D", "", str(dados_raw.get("ncm") or ""))
+    ncm = ncm_digits[:8] if len(ncm_digits) >= 8 else ""
+
+    perguntas_raw = dados_raw.get("perguntas_confirmacao")
+    perguntas: list[str] = []
+    if isinstance(perguntas_raw, list):
+        for p in perguntas_raw:
+            s = str(p or "").strip()
+            if s and s not in perguntas:
+                perguntas.append(s[:180])
+            if len(perguntas) >= 3:
+                break
+
+    return {
+        "nome": str(dados_raw.get("nome") or "").strip()[:140],
+        "marca": str(dados_raw.get("marca") or "").strip()[:60],
+        "categoria": _normalizar_categoria_peca(dados_raw.get("categoria")),
+        "tipo_veiculo": _normalizar_tipo_veiculo(dados_raw.get("tipo_veiculo")),
+        "aplicacao": str(dados_raw.get("aplicacao") or "").strip()[:500],
+        "ncm": ncm,
+        "codigos_equivalentes": codigos_equiv,
+        "codigos_limpos": codigos_limpos,
+        "dica_venda": str(dados_raw.get("dica_venda") or "").strip()[:450],
+        "perguntas_confirmacao": perguntas,
+    }
+
+
 def chamar_gemini(
     pergunta: str,
     contexto: str,
     api_key: str,
     model: str = DEFAULT_GEMINI_MODEL,
     historico: list[dict[str, str]] | None = None,
-) -> str:
-    """Chama o SDK oficial atual `google-genai` via Interactions API em modo econômico."""
+    *,
+    usar_google_search: bool = False,
+    system_instruction: str | None = None,
+    retornar_fontes: bool = False,
+    temperature: float = 0.2,
+) -> Any:
+    """Chama o SDK oficial atual `google-genai` via Interactions API em modo econômico (com Google Search opcional)."""
     key = (api_key or "").strip()
     if not key:
         raise ValueError("GEMINI_API_KEY não configurada.")
@@ -464,18 +685,160 @@ def chamar_gemini(
                 linhas_hist.append(f"{papel}: {conteudo[:220]}")
         if linhas_hist:
             partes.append("[HISTÓRICO]\n" + "\n".join(linhas_hist))
-    partes.append(contexto)
+    if contexto:
+        partes.append(contexto)
     partes.append(f"[PERGUNTA]\n{pergunta}".strip())
 
     client = genai.Client(api_key=key)
-    interaction = client.interactions.create(
-        model=model or DEFAULT_GEMINI_MODEL,
-        system_instruction=SYSTEM_INSTRUCTION,
-        input="\n\n".join(p for p in partes if p).strip(),
-        store=False,
-        generation_config={"thinking_level": "low", "temperature": 0.2},
-    )
-    return (interaction.output_text or "").strip()
+    kwargs: dict[str, Any] = {
+        "model": model or DEFAULT_GEMINI_MODEL,
+        "system_instruction": system_instruction or SYSTEM_INSTRUCTION,
+        "input": "\n\n".join(p for p in partes if p).strip(),
+        "store": False,
+        "generation_config": {"thinking_level": "low", "temperature": temperature},
+    }
+    if usar_google_search:
+        kwargs["tools"] = [{"type": "google_search"}]
+
+    try:
+        interaction = client.interactions.create(**kwargs)
+    except Exception:
+        if not usar_google_search:
+            raise
+        # Fallback imediato sem tools caso o modelo/endpoint não aceite google_search
+        kwargs.pop("tools", None)
+        interaction = client.interactions.create(**kwargs)
+
+    texto = (interaction.output_text or "").strip()
+    if retornar_fontes:
+        return texto, _extrair_citacoes_gemini(interaction)
+    return texto
+
+
+def pesquisar_peca_web(
+    payload: dict[str, Any],
+    *,
+    config_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Pesquisa ativa na internet por peça/código/veículo retornando dados estruturados para cadastro e venda."""
+    cfg = config_override or (payload.get("config") if isinstance(payload.get("config"), dict) else {})
+    codigo = str(payload.get("codigo") or "").strip()
+    nome = str(payload.get("nome") or "").strip()
+    marca = str(payload.get("marca") or "").strip()
+    veiculo = str(payload.get("veiculo") or "").strip()
+    ano = str(payload.get("ano") or "").strip()
+    necessidade = str(payload.get("necessidade") or "").strip()
+    segmento = str(payload.get("segmento") or "Todos").strip() or "Todos"
+    modo_busca = str(payload.get("modo_busca") or "cadastro").strip().lower()
+
+    termos = [t for t in (codigo, nome, marca, veiculo, ano, necessidade) if t]
+    if not termos:
+        return {
+            "ok": False,
+            "erro": "Informe ao menos o código, nome da peça ou veículo/necessidade para pesquisar.",
+        }
+
+    linhas_consulta = [f"Objetivo: {'cadastro técnico e equivalências' if modo_busca == 'cadastro' else 'busca ativa e ajuda na venda no balcão'}"]
+    if segmento and segmento != "Todos":
+        linhas_consulta.append(f"Segmento: {segmento}")
+    if codigo:
+        linhas_consulta.append(f"Código / Referência: {codigo}")
+    if marca:
+        linhas_consulta.append(f"Marca: {marca}")
+    if nome:
+        linhas_consulta.append(f"Peça / Descrição: {nome}")
+    if veiculo:
+        linhas_consulta.append(f"Veículo / Modelo / Motor: {veiculo}")
+    if ano:
+        linhas_consulta.append(f"Ano: {ano}")
+    if necessidade:
+        linhas_consulta.append(f"Necessidade do cliente: {necessidade}")
+    prompt_usuario = "\n".join(linhas_consulta)
+
+    query_ddg = " ".join(
+        t for t in (codigo, marca, nome, veiculo, ano, necessidade, "aplicação equivalente NCM autopeça") if t
+    ).strip()
+
+    gemini_key = (cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+    gemini_model = (cfg.get("gemini_model") or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    nvidia_key = (cfg.get("nvidia_api_key") or os.environ.get("NVIDIA_API_KEY") or "").strip()
+    nvidia_model = (cfg.get("nvidia_model") or os.environ.get("NVIDIA_MODEL") or DEFAULT_NVIDIA_MODEL).strip()
+
+    # 1. Caminho principal: Gemini Administrador com Google Search Grounding nativo
+    if gemini_key:
+        try:
+            gem_out = chamar_gemini(
+                prompt_usuario,
+                "",
+                gemini_key,
+                gemini_model,
+                usar_google_search=True,
+                system_instruction=PESQUISA_PECA_SYSTEM_INSTRUCTION,
+                retornar_fontes=True,
+                temperature=0.15,
+            )
+            if isinstance(gem_out, tuple):
+                texto_gem, fontes_google = gem_out
+            else:
+                texto_gem, fontes_google = str(gem_out or ""), []
+
+            dados = _extrair_json_pesquisa_peca(texto_gem)
+            fontes_web = _mesclar_fontes_web(fontes_google, [], limite=8)
+            if not fontes_web:
+                ddg_res = buscar_internet_duckduckgo(query_ddg, limite=5)
+                fontes_web = _mesclar_fontes_web([], ddg_res.get("itens") or [], limite=6)
+
+            if dados["nome"] or dados["aplicacao"] or dados["codigos_equivalentes"] or dados["dica_venda"]:
+                return {
+                    "ok": True,
+                    "provedor": "gemini",
+                    "modelo": gemini_model,
+                    "google_search_utilizado": bool(fontes_google),
+                    "dados": dados,
+                    "fontes_web": fontes_web,
+                }
+        except Exception:
+            pass
+
+    # 2. Fallback automático: NVIDIA Auxiliar alimentado por DuckDuckGo
+    ddg_res = buscar_internet_duckduckgo(query_ddg, limite=6)
+    ddg_itens = ddg_res.get("itens") or []
+    if nvidia_key:
+        contexto_web = ""
+        if ddg_itens:
+            contexto_web = "[WEB]\n" + "\n".join(
+                f"- {str(w.get('titulo') or '')[:80]}: {str(w.get('resumo') or '')[:200]}"
+                for w in ddg_itens[:5]
+            )
+        try:
+            texto_nv = chamar_nvidia_nim(
+                [
+                    {"role": "system", "content": PESQUISA_PECA_SYSTEM_INSTRUCTION},
+                    {"role": "user", "content": f"{contexto_web}\n\n[PERGUNTA]\n{prompt_usuario}".strip()},
+                ],
+                nvidia_key,
+                nvidia_model,
+                timeout=30,
+                max_tokens=700,
+                temperature=0.15,
+            )
+            dados_nv = _extrair_json_pesquisa_peca(texto_nv)
+            return {
+                "ok": True,
+                "provedor": "nvidia",
+                "modelo": nvidia_model,
+                "google_search_utilizado": False,
+                "dados": dados_nv,
+                "fontes_web": _mesclar_fontes_web(ddg_itens, [], limite=6),
+            }
+        except Exception:
+            pass
+
+    return {
+        "ok": False,
+        "erro": "Não foi possível consultar os agentes de IA agora. Verifique as chaves no servidor.",
+        "fontes_web": _mesclar_fontes_web(ddg_itens, [], limite=6),
+    }
 
 
 def _montar_contexto(
@@ -596,7 +959,8 @@ def responder_consulta(
         estoque_itens = est_res.get("itens") or []
 
     web_itens: list[dict[str, Any]] = []
-    if buscar_web:
+    usar_ddg = buscar_web and not (provedor == "gemini" and gemini_key and (modo_efetivo == "nunca" or not nvidia_key))
+    if usar_ddg:
         query_web = f"{pergunta} {'' if segmento == 'Todos' else segmento} autopeça aplicação equivalente".strip()
         web_res = buscar_internet_duckduckgo(query_web, limite=5)
         web_itens = web_res.get("itens") or []
@@ -660,7 +1024,20 @@ def responder_consulta(
                 modo_execucao = "economico"
 
             try:
-                resposta = chamar_gemini(pergunta, contexto_admin, gemini_key, gemini_model, historico=historico)
+                gem_out = chamar_gemini(
+                    pergunta,
+                    contexto_admin,
+                    gemini_key,
+                    gemini_model,
+                    historico=historico,
+                    usar_google_search=buscar_web,
+                    retornar_fontes=True,
+                )
+                if isinstance(gem_out, tuple):
+                    resposta, fontes_google = gem_out
+                else:
+                    resposta, fontes_google = str(gem_out or ""), []
+                fontes_web_finais = _mesclar_fontes_web(fontes_google, web_itens, limite=8)
                 aux_ok = bool(parecer_auxiliar)
                 modelo_label = (
                     f"{gemini_model} + {nvidia_model.split('/')[-1]}" if aux_ok else gemini_model
@@ -671,11 +1048,12 @@ def responder_consulta(
                     "provedor": "gemini+nvidia" if aux_ok else "gemini",
                     "modelo": modelo_label,
                     "auxiliar_utilizado": aux_ok,
+                    "google_search_utilizado": bool(fontes_google),
                     "modo_execucao": modo_execucao,
                     "motivo_roteamento": motivo,
                     "fontes_estoque": estoque_itens,
                     "fontes_repositorio": trechos,
-                    "fontes_web": web_itens,
+                    "fontes_web": fontes_web_finais,
                 }
             except Exception as exc:
                 if nvidia_key:
@@ -997,6 +1375,7 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                         "provider": os.environ.get("AI_PROVIDER", "gemini"),
                         "nvidia_configured": bool(os.environ.get("NVIDIA_API_KEY")),
                         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
+                        "google_search_enabled": True,
                         "pypdf_available": has_pypdf,
                         "sefaz_dfe_available": bool(sefaz_dfe_bridge and sefaz_dfe_bridge.CRYPTOGRAPHY_AVAILABLE),
                         "sefaz_emissao_available": bool(sefaz_emissao and sefaz_dfe_bridge and sefaz_dfe_bridge.CRYPTOGRAPHY_AVAILABLE),
@@ -1081,6 +1460,18 @@ def _criar_handler(require_auth: bool = False, host: str = "127.0.0.1"):
                 except Exception as exc:
                     _log_security_event("extract_pdf_error", ip=client_ip, route=route, status=400, error_type=type(exc).__name__)
                     self._send_json(400, {"ok": False, "erro": "Não foi possível processar o arquivo PDF."})
+                return
+
+            if route == "/pesquisar-peca":
+                try:
+                    payload = json.loads(raw_body.decode("utf-8") or "{}")
+                    if not isinstance(payload, dict):
+                        payload = {}
+                    res = pesquisar_peca_web(payload, config_override=payload.get("config") if isinstance(payload.get("config"), dict) else None)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                except Exception as exc:
+                    _log_security_event("pesquisar_peca_error", ip=client_ip, route=route, status=500, error_type=type(exc).__name__)
+                    self._send_json(500, {"ok": False, "erro": "Erro interno ao pesquisar a peça na internet."})
                 return
 
             if route == "/chat":

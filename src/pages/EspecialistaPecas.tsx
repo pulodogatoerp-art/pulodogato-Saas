@@ -93,7 +93,7 @@ export default function EspecialistaPecas() {
       provedor: 'sistema',
       content:
         'Olá! Sou o **Especialista Sênior em Autopeças** (Carros, Motos, Caminhões e Equipamentos Agrícolas).\n\n' +
-        'Digite o veículo/máquina, código OEM/paralelo ou sintoma que eu verifico **primeiro no estoque do PULO DO GATO**, consulto seus **catálogos PDF salvos** e busco **equivalências atualizadas na internet**.',
+        'Digite o veículo/máquina, código OEM/paralelo ou sintoma que eu verifico **primeiro no estoque do PULO DO GATO**, consulto seus **catálogos PDF salvos** e pesquiso em tempo real no **Google Search** por aplicação, códigos equivalentes de outras marcas, NCM e dicas de venda.',
       created_at: new Date().toISOString(),
     },
   ]);
@@ -480,6 +480,11 @@ export default function EspecialistaPecas() {
                           <Bot size={12} /> Especialista · {m.segmento}
                         </span>
                         <div className="flex items-center gap-2">
+                          {(m.google_search_utilizado || (m.fontes_web && m.fontes_web.length > 0)) && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 font-semibold">
+                              <Globe size={10} /> Google Search
+                            </span>
+                          )}
                           <span title={m.motivo_roteamento || undefined}>
                             {labelProvedorIA(m.provedor, m.modelo, m.modo_execucao)}
                           </span>

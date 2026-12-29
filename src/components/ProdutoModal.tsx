@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus, X, Loader2, Calculator, FileText, TrendingUp, TrendingDown,
   Copy, Save, Upload, Link as LinkIcon, Image as ImageIcon, Sparkles, CheckCircle2, Trash2,
-  Minus, Maximize2, Package, Search, History, Truck, Check, SlidersHorizontal
+  Minus, Maximize2, Package, Search, History, Truck, Check, SlidersHorizontal, Globe, ExternalLink
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from '@/hooks/use-toast';
@@ -15,6 +15,11 @@ import {
   buscarAplicacaoResumida,
   type SugestaoAplicacao,
 } from '@/services/referenciaPecaService';
+import {
+  pesquisarPecaNaInternet,
+  type ResultadoPesquisaPecaInternet,
+  type SegmentoPeca,
+} from '@/services/especialistaPecasService';
 import {
   carregarHistoricoCustos,
   type CustoHistoricoItem,
@@ -169,6 +174,8 @@ export default function ProdutoModal({
   const [compressionInfo, setCompressionInfo] = useState<string | null>(null);
   const [buscandoRef, setBuscandoRef] = useState(false);
   const [refInfo, setRefInfo] = useState<string | null>(null);
+  const [buscandoInternet, setBuscandoInternet] = useState(false);
+  const [resultadoInternet, setResultadoInternet] = useState<ResultadoPesquisaPecaInternet | null>(null);
   const [buscandoAplicacao, setBuscandoAplicacao] = useState(false);
   const [sugestoesAplicacao, setSugestoesAplicacao] = useState<SugestaoAplicacao[]>([]);
   const [showSugestoesAplicacao, setShowSugestoesAplicacao] = useState(false);
@@ -351,14 +358,107 @@ export default function ProdutoModal({
         setRefInfo(null);
         if (!silentIfNotFound) {
           toast({
-            title: 'Referência não localizada automaticamente',
-            description: 'Preencha os dados manualmente para cadastrar esta peça.',
+            title: 'Referência não localizada na base local',
+            description: 'Clique em "Pesquisar na Internet (IA)" para buscar aplicação, NCM e códigos equivalentes online.',
           });
         }
       }
     } finally {
       setBuscandoRef(false);
     }
+  };
+
+  const handlePesquisarNaInternet = async () => {
+    const codigo = form.codigoFabrica.trim();
+    const nome = form.nome.trim();
+    const marca = form.marca.trim();
+    if (codigo.length < 2 && nome.length < 3) {
+      toast({
+        title: 'Informe o código ou nome da peça',
+        description: 'Digite ao menos o Código de Fábrica (ex: PSL55, PH5949) ou o Nome da peça para pesquisar na internet.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setBuscandoInternet(true);
+    try {
+      const segValido: SegmentoPeca = ['Carro', 'Moto', 'Pesado', 'Agrícola'].includes(form.tipoVeiculo)
+        ? (form.tipoVeiculo as SegmentoPeca)
+        : 'Todos';
+      const res = await pesquisarPecaNaInternet({
+        codigo,
+        nome,
+        marca,
+        segmento: segValido,
+        modo_busca: 'cadastro',
+      });
+      setResultadoInternet(res);
+      if (res.ok) {
+        toast({
+          title: res.google_search_utilizado ? 'Pesquisa concluída (Google Search)' : 'Pesquisa concluída (IA + Web)',
+          description: `Encontrados ${res.dados.codigos_equivalentes.length} código(s) equivalente(s) e ${res.equivalentesNoEstoque.length} item(ns) no estoque.`,
+        });
+      } else {
+        toast({
+          title: 'Pesquisa online parcial',
+          description: res.erro || 'Não foi possível obter resposta completa da IA agora.',
+          variant: 'destructive',
+        });
+      }
+    } catch (err: any) {
+      toast({
+        title: 'Erro ao pesquisar na internet',
+        description: err?.message || 'Verifique a conexão e tente novamente.',
+        variant: 'destructive',
+      });
+    } finally {
+      setBuscandoInternet(false);
+    }
+  };
+
+  const aplicarTudoInternet = () => {
+    if (!resultadoInternet?.ok) return;
+    const d = resultadoInternet.dados;
+    if (d.categoria && !allCategorias.includes(d.categoria)) {
+      setLocalCategorias((prev) => normalizarListaCategorias(prev, [d.categoria]));
+    }
+    setForm((f: any) => ({
+      ...f,
+      nome: d.nome || f.nome,
+      marca: d.marca || f.marca,
+      categoria: d.categoria || f.categoria,
+      tipoVeiculo: ['Carro', 'Moto', 'Pesado', 'Agrícola'].includes(d.tipo_veiculo) ? d.tipo_veiculo : f.tipoVeiculo,
+      aplicacao: d.aplicacao || f.aplicacao,
+      ncm: d.ncm || f.ncm,
+    }));
+    setRefInfo('Dados preenchidos com pesquisa na internet (IA). Confira antes de salvar.');
+    toast({ title: 'Dados da internet aplicados ao cadastro!' });
+  };
+
+  const anexarEquivalentesNaAplicacao = () => {
+    if (!resultadoInternet?.dados.codigos_limpos.length) return;
+    const novosCodigos = resultadoInternet.dados.codigos_limpos.filter((c) => {
+      const atualNorm = (form.aplicacao || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const codNorm = c.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      return codNorm.length >= 3 && !atualNorm.includes(codNorm);
+    });
+    if (novosCodigos.length === 0) {
+      toast({ title: 'Esses códigos equivalentes já constam na aplicação.' });
+      return;
+    }
+    setForm((f: any) => {
+      const atual = (f.aplicacao || '').trim();
+      const sufixo = `Equiv: ${novosCodigos.join(', ')}`;
+      return {
+        ...f,
+        aplicacao: atual ? `${atual} | ${sufixo}` : sufixo,
+      };
+    });
+    toast({
+      title: 'Códigos equivalentes anexados!',
+      description: `${novosCodigos.length} código(s) salvo(s) na aplicação para buscas futuras.`,
+    });
   };
 
   const isPlaceholderAplicacao = (val: string) =>
@@ -981,6 +1081,16 @@ export default function ProdutoModal({
                   <Sparkles size={11} className="shrink-0" /> {refInfo}
                 </p>
               )}
+              <button
+                type="button"
+                onClick={() => void handlePesquisarNaInternet()}
+                disabled={buscandoInternet || (form.codigoFabrica.trim().length < 2 && form.nome.trim().length < 3)}
+                className="mt-1.5 w-full px-2.5 py-1.5 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-400 border border-blue-500/30 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                title="Consultar Google Search via Gemini para buscar aplicação, NCM e códigos equivalentes de outras marcas"
+              >
+                {buscandoInternet ? <Loader2 size={12} className="animate-spin" /> : <Globe size={12} />}
+                {buscandoInternet ? 'Pesquisando na internet...' : 'Pesquisar na Internet (IA)'}
+              </button>
             </div>
 
             <div>
@@ -1009,6 +1119,134 @@ export default function ProdutoModal({
                 required
               />
             </div>
+
+            {resultadoInternet && (
+              <div className="col-span-2 rounded-xl border border-blue-500/30 bg-blue-500/5 p-3.5 space-y-2.5 animate-fade-in">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Globe size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="text-xs font-bold text-foreground">Resultado da Internet (IA)</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300">
+                      {resultadoInternet.google_search_utilizado
+                        ? 'Google Search Ativo'
+                        : resultadoInternet.provedor === 'nvidia'
+                          ? 'NVIDIA + Web'
+                          : 'IA + Web'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {resultadoInternet.ok && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={aplicarTudoInternet}
+                          className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground text-[11px] font-semibold hover:bg-primary/90 transition-colors"
+                        >
+                          Aplicar Tudo
+                        </button>
+                        {resultadoInternet.dados.aplicacao && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForm((f: any) => ({ ...f, aplicacao: resultadoInternet.dados.aplicacao }));
+                              toast({ title: 'Aplicação preenchida pela internet!' });
+                            }}
+                            className="px-2 py-1 rounded-md border bg-background text-[11px] font-semibold hover:bg-muted transition-colors"
+                          >
+                            Só Aplicação
+                          </button>
+                        )}
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setResultadoInternet(null)}
+                      className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
+                      title="Fechar painel"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {!resultadoInternet.ok ? (
+                  <p className="text-xs text-destructive">{resultadoInternet.erro}</p>
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-background/80 rounded-lg border p-2.5">
+                      <p><strong className="text-muted-foreground">Peça:</strong> {resultadoInternet.dados.nome || '—'}</p>
+                      <p><strong className="text-muted-foreground">Marca / Cat.:</strong> {resultadoInternet.dados.marca || '—'} · {resultadoInternet.dados.categoria || '—'}</p>
+                      <p><strong className="text-muted-foreground">Tipo / NCM:</strong> {resultadoInternet.dados.tipo_veiculo || '—'} · <span className="font-mono">{resultadoInternet.dados.ncm || '—'}</span></p>
+                      <p className="sm:col-span-2"><strong className="text-muted-foreground">Aplicação:</strong> {resultadoInternet.dados.aplicacao || '—'}</p>
+                    </div>
+
+                    {resultadoInternet.dados.codigos_equivalentes.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wide">
+                            Códigos iguais de outras marcas ({resultadoInternet.dados.codigos_equivalentes.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={anexarEquivalentesNaAplicacao}
+                            className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold hover:bg-emerald-500/20"
+                          >
+                            + Anexar equivalentes na Aplicação
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {resultadoInternet.dados.codigos_equivalentes.map((eq, i) => (
+                            <span
+                              key={i}
+                              className="px-2 py-0.5 rounded-md border bg-background font-mono text-[10px] font-semibold text-foreground"
+                            >
+                              {eq}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {resultadoInternet.equivalentesNoEstoque.length > 0 && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 space-y-1">
+                        <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                          Atenção: já existe(m) {resultadoInternet.equivalentesNoEstoque.length} item(ns) parecido(s)/equivalente(s) no seu estoque:
+                        </p>
+                        {resultadoInternet.equivalentesNoEstoque.slice(0, 3).map((it, idx) => (
+                          <p key={it.id || idx} className="text-[11px] text-foreground truncate">
+                            • <strong>{it.nome}</strong> · {it.marca || '—'} · Ref: <span className="font-mono">{it.codigo_fabrica || it.codigo || '—'}</span> · Est: <strong>{it.estoque_total ?? 0}</strong>
+                          </p>
+                        ))}
+                      </div>
+                    )}
+
+                    {resultadoInternet.dados.dica_venda && (
+                      <p className="text-[11px] text-muted-foreground bg-background/60 border rounded-lg px-2.5 py-1.5">
+                        <strong className="text-foreground">Dica de balcão:</strong> {resultadoInternet.dados.dica_venda}
+                      </p>
+                    )}
+
+                    {resultadoInternet.fontes_web.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
+                        <span className="text-[10px] font-semibold text-muted-foreground">Fontes:</span>
+                        {resultadoInternet.fontes_web.slice(0, 4).map((w, i) => (
+                          <a
+                            key={i}
+                            href={w.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-0.5 max-w-[200px] truncate"
+                          >
+                            <ExternalLink size={9} className="shrink-0" />
+                            <span className="truncate">{w.titulo}</span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">

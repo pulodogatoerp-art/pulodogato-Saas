@@ -72,6 +72,7 @@ export interface MensagemEspecialista {
   modelo?: string;
   provedor?: string;
   auxiliar_utilizado?: boolean;
+  google_search_utilizado?: boolean;
   modo_execucao?: string;
   motivo_roteamento?: string;
   aviso?: string;
@@ -80,6 +81,43 @@ export interface MensagemEspecialista {
   fontes_web?: FonteWebResultado[];
   created_at: string;
 }
+
+export interface DadosPesquisaPecaInternet {
+  nome: string;
+  marca: string;
+  categoria: string;
+  tipo_veiculo: string;
+  aplicacao: string;
+  ncm: string;
+  codigos_equivalentes: string[];
+  codigos_limpos: string[];
+  dica_venda: string;
+  perguntas_confirmacao: string[];
+}
+
+export interface ResultadoPesquisaPecaInternet {
+  ok: boolean;
+  provedor?: string;
+  modelo?: string;
+  google_search_utilizado?: boolean;
+  dados: DadosPesquisaPecaInternet;
+  fontes_web: FonteWebResultado[];
+  equivalentesNoEstoque: ItemEstoqueEncontrado[];
+  erro?: string;
+}
+
+export const DADOS_PESQUISA_VAZIOS: DadosPesquisaPecaInternet = {
+  nome: '',
+  marca: '',
+  categoria: '',
+  tipo_veiculo: '',
+  aplicacao: '',
+  ncm: '',
+  codigos_equivalentes: [],
+  codigos_limpos: [],
+  dica_venda: '',
+  perguntas_confirmacao: [],
+};
 
 export const GEMINI_MODELS = [
   { id: 'gemini-helium', label: 'Gemini Helium (Recomendado · Coordenador rápido)' },
@@ -580,6 +618,7 @@ export async function consultarEspecialistaIA(params: {
             modelo: data.modelo,
             provedor: data.provedor,
             auxiliar_utilizado: Boolean(data.auxiliar_utilizado),
+            google_search_utilizado: Boolean(data.google_search_utilizado),
             modo_execucao: data.modo_execucao,
             motivo_roteamento: data.motivo_roteamento,
             aviso: avisoFinal,
@@ -621,6 +660,7 @@ export async function consultarEspecialistaIA(params: {
         modelo: data.modelo || 'edge-gemini',
         provedor: data.provedor || 'gemini',
         auxiliar_utilizado: Boolean(data.auxiliar_utilizado),
+        google_search_utilizado: Boolean(data.google_search_utilizado),
         modo_execucao: data.modo_execucao,
         motivo_roteamento: data.motivo_roteamento,
         aviso: data.aviso,
@@ -658,5 +698,247 @@ export async function consultarEspecialistaIA(params: {
     fontes_repositorio: repositorio,
     fontes_web: [],
     created_at: new Date().toISOString(),
+  };
+}
+
+export function normalizarCodigosEquivalentes(codigos: string[]): string[] {
+  const vistos = new Set<string>();
+  const out: string[] = [];
+  for (const raw of codigos) {
+    const limpo = String(raw || '')
+      .replace(/[^A-Za-z0-9./-]/g, '')
+      .toUpperCase()
+      .replace(/^[.,;/-]+|[.,;/-]+$/g, '');
+    if (limpo.length < 3 || vistos.has(limpo)) continue;
+    vistos.add(limpo);
+    out.push(limpo.slice(0, 30));
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+export function normalizarDadosPesquisaPeca(raw: any): DadosPesquisaPecaInternet {
+  if (!raw || typeof raw !== 'object') return { ...DADOS_PESQUISA_VAZIOS };
+  const equiv = Array.isArray(raw.codigos_equivalentes)
+    ? raw.codigos_equivalentes.map((c: unknown) => String(c || '').trim()).filter(Boolean).slice(0, 14)
+    : [];
+  const limposBase = Array.isArray(raw.codigos_limpos)
+    ? raw.codigos_limpos.map((c: unknown) => String(c || '').trim()).filter(Boolean)
+    : [];
+  const extraidosDeEquiv = equiv.map((e: string) => {
+    const partes = e.split(/\s+/);
+    return partes[partes.length - 1] || '';
+  });
+  const ncmDigits = String(raw.ncm || '').replace(/\D/g, '');
+  const perguntas = Array.isArray(raw.perguntas_confirmacao)
+    ? raw.perguntas_confirmacao.map((p: unknown) => String(p || '').trim()).filter(Boolean).slice(0, 3)
+    : [];
+  return {
+    nome: String(raw.nome || '').trim(),
+    marca: String(raw.marca || '').trim(),
+    categoria: String(raw.categoria || '').trim(),
+    tipo_veiculo: String(raw.tipo_veiculo || '').trim(),
+    aplicacao: String(raw.aplicacao || '').trim(),
+    ncm: ncmDigits.length >= 8 ? ncmDigits.slice(0, 8) : '',
+    codigos_equivalentes: equiv,
+    codigos_limpos: normalizarCodigosEquivalentes([...limposBase, ...extraidosDeEquiv]),
+    dica_venda: String(raw.dica_venda || '').trim(),
+    perguntas_confirmacao: perguntas,
+  };
+}
+
+export async function buscarEstoquePorCodigosEquivalentes(params: {
+  codigos: string[];
+  termoFallback?: string;
+  segmento?: SegmentoPeca;
+}): Promise<ItemEstoqueEncontrado[]> {
+  const codigos = normalizarCodigosEquivalentes(params.codigos);
+  const segmento = params.segmento || 'Todos';
+  const porId = new Map<string, ItemEstoqueEncontrado>();
+  const chavesSemId = new Set<string>();
+
+  const adicionar = (item: ItemEstoqueEncontrado) => {
+    if (item.id) {
+      if (!porId.has(item.id)) porId.set(item.id, item);
+      return;
+    }
+    const chave = `${item.codigo_fabrica || ''}|${item.codigo || ''}|${item.nome || ''}`;
+    if (!chavesSemId.has(chave)) {
+      chavesSemId.add(chave);
+      porId.set(chave, item);
+    }
+  };
+
+  if (codigos.length > 0) {
+    try {
+      const orClauses: string[] = [];
+      for (const cod of codigos) {
+        const esc = cod.replace(/[%,()]/g, '');
+        if (esc.length < 3) continue;
+        orClauses.push(
+          `codigo_fabrica.ilike.%${esc}%,codigo.ilike.%${esc}%,aplicacao.ilike.%${esc}%,nome.ilike.%${esc}%`,
+        );
+      }
+      if (orClauses.length > 0) {
+        const { data, error } = await (supabase as any)
+          .from('produtos')
+          .select('id, codigo, codigo_fabrica, codigo_interno, nome, marca, aplicacao, categoria, tipo_veiculo, ncm, preco_venda, estoque_total, localizacao')
+          .or(orClauses.join(','))
+          .limit(20);
+        if (!error && Array.isArray(data)) {
+          for (const row of data) adicionar(row);
+        }
+      }
+    } catch {
+      // segue para fallback textual se query falhar
+    }
+  }
+
+  if (porId.size === 0 && params.termoFallback?.trim()) {
+    const complementares = await buscarEstoqueLocalSupabase(params.termoFallback, segmento);
+    for (const row of complementares) adicionar(row);
+  }
+
+  const codsNorm = codigos.map((c) => c.replace(/[^A-Z0-9]/g, ''));
+  return Array.from(porId.values())
+    .sort((a, b) => {
+      const scoreItem = (it: ItemEstoqueEncontrado) => {
+        const codCampo = `${it.codigo_fabrica || ''} ${it.codigo || ''}`.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const appCampo = `${it.aplicacao || ''} ${it.nome || ''}`.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        let s = 0;
+        for (const cn of codsNorm) {
+          if (cn.length >= 3 && codCampo.includes(cn)) s += 10;
+          else if (cn.length >= 3 && appCampo.includes(cn)) s += 4;
+        }
+        if ((it.estoque_total ?? 0) > 0) s += 2;
+        return s;
+      };
+      return scoreItem(b) - scoreItem(a);
+    })
+    .slice(0, 12);
+}
+
+export async function pesquisarPecaNaInternet(params: {
+  codigo?: string;
+  nome?: string;
+  marca?: string;
+  veiculo?: string;
+  ano?: string | number;
+  necessidade?: string;
+  segmento?: SegmentoPeca;
+  modo_busca?: 'cadastro' | 'venda';
+  signal?: AbortSignal;
+}): Promise<ResultadoPesquisaPecaInternet> {
+  const config = await carregarConfigEspecialista().catch(() => DEFAULT_CONFIG_ESPECIALISTA);
+  const segmento: SegmentoPeca = params.segmento || 'Todos';
+  const payload = {
+    codigo: (params.codigo || '').trim(),
+    nome: (params.nome || '').trim(),
+    marca: (params.marca || '').trim(),
+    veiculo: (params.veiculo || '').trim(),
+    ano: params.ano !== undefined && params.ano !== null ? String(params.ano).trim() : '',
+    necessidade: (params.necessidade || '').trim(),
+    segmento,
+    modo_busca: params.modo_busca || 'cadastro',
+  };
+
+  let respostaIA: {
+    ok: boolean;
+    provedor?: string;
+    modelo?: string;
+    google_search_utilizado?: boolean;
+    dados: DadosPesquisaPecaInternet;
+    fontes_web: FonteWebResultado[];
+    erro?: string;
+  } | null = null;
+
+  // 1. Tenta ponte Oracle (Gemini com Google Search Grounding + fallback NVIDIA)
+  const pyUrl = (config.python_server_url || '').trim().replace(/\/+$/, '');
+  if (pyUrl && !params.signal?.aborted) {
+    try {
+      const headers = await getBridgeAuthHeaders();
+      const timeoutSignal = AbortSignal.timeout(45000);
+      const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
+      const resp = await fetch(`${pyUrl}/pesquisar-peca`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal,
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.ok) {
+          respostaIA = {
+            ok: true,
+            provedor: data.provedor,
+            modelo: data.modelo,
+            google_search_utilizado: Boolean(data.google_search_utilizado),
+            dados: normalizarDadosPesquisaPeca(data.dados),
+            fontes_web: Array.isArray(data.fontes_web) ? data.fontes_web : [],
+          };
+        }
+      }
+    } catch (err) {
+      if (params.signal?.aborted) throw err;
+      // cai para Edge Function em nuvem
+    }
+  }
+
+  // 2. Fallback em nuvem: Edge Function especialista-autopecas (modo cadastro)
+  if (!respostaIA && !params.signal?.aborted) {
+    try {
+      const { data, error } = await supabase.functions.invoke('especialista-autopecas', {
+        body: { modo: 'cadastro', ...payload },
+        signal: params.signal,
+      });
+      if (!error && data?.ok) {
+        respostaIA = {
+          ok: true,
+          provedor: data.provedor,
+          modelo: data.modelo,
+          google_search_utilizado: Boolean(data.google_search_utilizado),
+          dados: normalizarDadosPesquisaPeca(data.dados),
+          fontes_web: Array.isArray(data.fontes_web) ? data.fontes_web : [],
+        };
+      } else if (data?.erro) {
+        respostaIA = {
+          ok: false,
+          dados: { ...DADOS_PESQUISA_VAZIOS },
+          fontes_web: Array.isArray(data.fontes_web) ? data.fontes_web : [],
+          erro: String(data.erro),
+        };
+      }
+    } catch (err) {
+      if (params.signal?.aborted) throw err;
+    }
+  }
+
+  const dadosFinais = respostaIA?.dados || { ...DADOS_PESQUISA_VAZIOS };
+  const codigosParaEstoque = normalizarCodigosEquivalentes([
+    ...(payload.codigo ? [payload.codigo] : []),
+    ...dadosFinais.codigos_limpos,
+  ]);
+  const termoFallback = [payload.veiculo, payload.necessidade, payload.nome].filter(Boolean).join(' ').trim();
+  const equivalentesNoEstoque = params.signal?.aborted
+    ? []
+    : await buscarEstoquePorCodigosEquivalentes({
+        codigos: codigosParaEstoque,
+        termoFallback: termoFallback || undefined,
+        segmento,
+      });
+
+  if (respostaIA?.ok) {
+    return {
+      ...respostaIA,
+      equivalentesNoEstoque,
+    };
+  }
+
+  return {
+    ok: false,
+    dados: dadosFinais,
+    fontes_web: respostaIA?.fontes_web || [],
+    equivalentesNoEstoque,
+    erro: respostaIA?.erro || 'Não foi possível consultar a internet via IA agora. Verifique a conexão com o servidor.',
   };
 }

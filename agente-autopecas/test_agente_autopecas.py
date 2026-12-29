@@ -866,6 +866,152 @@ class TestSefazEmissaoMS(unittest.TestCase):
         inf_end = xml.index("</infNFe>") + len("</infNFe>")
         self.assertEqual(xml[inf_start:inf_end], ET.canonicalize(xml[inf_start:inf_end]))
 
+    def test_extrair_citacoes_gemini_objetos_e_dicts(self):
+        class _FakeObj:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+
+        inter = _FakeObj(
+            steps=[
+                _FakeObj(
+                    type="model_output",
+                    content=[
+                        _FakeObj(
+                            type="text",
+                            text="PSL55 equivale a W712/75",
+                            annotations=[
+                                _FakeObj(type="url_citation", url="https://tecfil.com.br/psl55", title="Tecfil"),
+                                _FakeObj(type="url_citation", url="https://tecfil.com.br/psl55", title="Duplicado"),
+                                _FakeObj(type="url_citation", url="javascript:alert(1)", title="Invalido"),
+                            ],
+                        )
+                    ],
+                ),
+                {
+                    "type": "model_output",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Catálogo Mann",
+                            "annotations": [
+                                {"type": "url_citation", "url": "https://catalog.mann-filter.com/W712-75", "title": "Mann"},
+                            ],
+                        }
+                    ],
+                },
+            ]
+        )
+        fontes = ag._extrair_citacoes_gemini(inter)
+        self.assertEqual(len(fontes), 2)
+        self.assertEqual(fontes[0]["url"], "https://tecfil.com.br/psl55")
+        self.assertEqual(fontes[1]["url"], "https://catalog.mann-filter.com/W712-75")
+
+    def test_extrair_json_pesquisa_peca_markdown_e_normalizacao(self):
+        raw = """```json
+        {
+          "nome": "Filtro de Oleo do Motor",
+          "marca": "TECFIL",
+          "categoria": "filtros automotivos",
+          "tipo_veiculo": "linha leve / carro",
+          "aplicacao": "GM Onix / Prisma / Celta 1.0 1.4",
+          "ncm": "8421.23-00",
+          "codigos_equivalentes": ["TECFIL PSL55", "MANN W712/75", "FRAM PH5949", "tecfil psl55"],
+          "codigos_limpos": ["psl55"],
+          "dica_venda": "Conferir se o motor e 1.0 Turbo (usa outro filtro) ou aspirado.",
+          "perguntas_confirmacao": ["Qual o ano e motor do veiculo?"]
+        }
+        ```"""
+        dados = ag._extrair_json_pesquisa_peca(raw)
+        self.assertEqual(dados["categoria"], "Filtros")
+        self.assertEqual(dados["tipo_veiculo"], "Carro")
+        self.assertEqual(dados["ncm"], "84212300")
+        self.assertEqual(len(dados["codigos_equivalentes"]), 3)
+        self.assertIn("PSL55", dados["codigos_limpos"])
+        self.assertIn("W712/75", dados["codigos_limpos"])
+        self.assertIn("PH5949", dados["codigos_limpos"])
+        self.assertEqual(len(dados["perguntas_confirmacao"]), 1)
+
+    def test_pesquisar_peca_web_gemini_google_search_e_fallback_nvidia(self):
+        json_ok = json.dumps({
+            "nome": "Filtro de Oleo",
+            "marca": "TECFIL",
+            "categoria": "Filtros",
+            "tipo_veiculo": "Carro",
+            "aplicacao": "GM Celta / Corsa 1.0 1.4",
+            "ncm": "84212300",
+            "codigos_equivalentes": ["TECFIL PSL55", "MANN W712/75"],
+            "codigos_limpos": ["PSL55", "W712/75"],
+            "dica_venda": "Sugerir anel de bujao do carter.",
+            "perguntas_confirmacao": [],
+        })
+        fontes_mock = [{"titulo": "Tecfil", "url": "https://tecfil.com.br", "resumo": "Google Search"}]
+        with patch.object(ag, "chamar_gemini", return_value=(json_ok, fontes_mock)) as mock_gem:
+            res = ag.pesquisar_peca_web(
+                {"codigo": "PSL55", "modo_busca": "cadastro"},
+                config_override={"gemini_api_key": "gem-test"},
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["google_search_utilizado"])
+        self.assertEqual(res["provedor"], "gemini")
+        self.assertEqual(res["dados"]["ncm"], "84212300")
+        self.assertEqual(len(res["fontes_web"]), 1)
+        self.assertTrue(mock_gem.call_args.kwargs.get("usar_google_search"))
+
+        with (
+            patch.object(ag, "chamar_gemini", side_effect=RuntimeError("quota")),
+            patch.object(ag, "buscar_internet_duckduckgo", return_value={"ok": True, "itens": fontes_mock}),
+            patch.object(ag, "chamar_nvidia_nim", return_value=json_ok) as mock_nv,
+        ):
+            res_fb = ag.pesquisar_peca_web(
+                {"codigo": "PSL55", "modo_busca": "venda"},
+                config_override={"gemini_api_key": "gem-test", "nvidia_api_key": "nv-test"},
+            )
+        self.assertTrue(res_fb["ok"])
+        self.assertEqual(res_fb["provedor"], "nvidia")
+        self.assertFalse(res_fb["google_search_utilizado"])
+        mock_nv.assert_called_once()
+
+    def test_http_rota_pesquisar_peca_e_health(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ag._criar_handler(require_auth=False, host="127.0.0.1"))
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/health")
+            health_resp = conn.getresponse()
+            health_data = json.loads(health_resp.read().decode("utf-8"))
+            self.assertEqual(health_resp.status, 200)
+            self.assertTrue(health_data.get("google_search_enabled"))
+            conn.close()
+
+            fake_res = {
+                "ok": True,
+                "provedor": "gemini",
+                "modelo": "gemini-helium",
+                "google_search_utilizado": True,
+                "dados": {"nome": "Filtro", "codigos_equivalentes": ["TECFIL PSL55"], "codigos_limpos": ["PSL55"]},
+                "fontes_web": [],
+            }
+            with patch.object(ag, "pesquisar_peca_web", return_value=fake_res) as mock_pesq:
+                conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn2.request(
+                    "POST",
+                    "/pesquisar-peca",
+                    body=json.dumps({"codigo": "PSL55", "modo_busca": "cadastro"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                r2 = conn2.getresponse()
+                d2 = json.loads(r2.read().decode("utf-8"))
+                self.assertEqual(r2.status, 200)
+                self.assertTrue(d2["ok"])
+                self.assertTrue(d2["google_search_utilizado"])
+                mock_pesq.assert_called_once()
+                conn2.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
