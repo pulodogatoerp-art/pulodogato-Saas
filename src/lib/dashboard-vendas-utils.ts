@@ -27,6 +27,16 @@ export interface NfeRecordRef {
 
 export type PeriodoFiltroVendas = 'hoje' | '7d' | 'mes' | 'todos';
 export type StatusFiscalFiltroVendas = 'todos' | 'emitidas' | 'sem_nota' | 'canceladas';
+export type FiltroEstoque = 'todos' | 'com_estoque' | 'sem_estoque';
+
+export function matchesFiltroEstoque(
+  estoqueTotal: number | null | undefined,
+  filtro: FiltroEstoque,
+): boolean {
+  if (filtro === 'todos') return true;
+  const qtd = Number(estoqueTotal ?? 0);
+  return filtro === 'com_estoque' ? qtd > 0 : qtd <= 0;
+}
 export type CategoriaFormaPagamento =
   | 'pix'
   | 'debito'

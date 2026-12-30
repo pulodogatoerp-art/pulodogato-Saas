@@ -7,6 +7,7 @@ import {
   type VehicleFilterState,
 } from '@/lib/vehicle-catalog';
 import { type TipoDescontoItem } from '@/lib/desconto-item';
+import { type FiltroEstoque } from '@/lib/dashboard-vendas-utils';
 
 export interface ClienteDB {
   id: string; nome: string; telefone: string; email: string; cpf_cnpj: string; endereco: string;
@@ -50,10 +51,14 @@ export function useClientes(search: string) {
   });
 }
 
-export function useProdutos(search: string, vehicleFilter: VehicleFilterState) {
+export function useProdutos(
+  search: string,
+  vehicleFilter: VehicleFilterState,
+  filtroEstoque: FiltroEstoque = 'todos',
+) {
   const vehicleActive = hasActiveVehicleFilter(vehicleFilter);
   return useQuery({
-    queryKey: ['produtos-search', search, vehicleFilter],
+    queryKey: ['produtos-search', search, vehicleFilter, filtroEstoque],
     queryFn: async () => {
       const searchTokens = search
         .replace(/[,()]/g, ' ')
@@ -79,6 +84,8 @@ export function useProdutos(search: string, vehicleFilter: VehicleFilterState) {
       let q = supabase
         .from('produtos')
         .select('id, codigo, codigo_fabrica, codigo_interno, nome, marca, aplicacao, categoria, tipo_veiculo, preco_venda, estoque_total');
+      if (filtroEstoque === 'com_estoque') q = q.gt('estoque_total', 0);
+      else if (filtroEstoque === 'sem_estoque') q = q.lte('estoque_total', 0);
       for (const group of tokenGroups) {
         const clauses: string[] = [];
         for (const raw of group) {

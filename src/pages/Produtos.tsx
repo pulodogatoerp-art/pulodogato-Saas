@@ -22,6 +22,7 @@ import {
 } from '@/lib/vehicle-catalog';
 import { useCadastroModal } from '@/contexts/CadastroModalContext';
 import { exportToCsv, exportToExcel } from '@/lib/export';
+import { matchesFiltroEstoque, type FiltroEstoque } from '@/lib/dashboard-vendas-utils';
 import { useNavigate } from 'react-router-dom';
 
 const categoriasDefault = ['Filtros', 'Freios', 'Suspensão', 'Motor', 'Arrefecimento'];
@@ -104,6 +105,7 @@ export default function Produtos() {
   const [categoria, setCategoria] = useState('Todos');
   const [tipoVeic, setTipoVeic] = useState('Todos');
   const [marcaFiltro, setMarcaFiltro] = useState('Todas');
+  const [filtroEstoque, setFiltroEstoque] = useState<FiltroEstoque>('todos');
   const [vehicleFilter, setVehicleFilter] = useState<VehicleFilterState>(EMPTY_VEHICLE_FILTER);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [modal, setModal] = useState<'new' | ProdutoDB | null>(null);
@@ -301,11 +303,21 @@ export default function Produtos() {
     return Array.from(set).sort();
   }, [allProdutos]);
 
+  const qtdComEstoque = useMemo(
+    () => allProdutos.filter(p => Number(p.estoque_total ?? 0) > 0).length,
+    [allProdutos],
+  );
+  const qtdSemEstoque = useMemo(
+    () => allProdutos.filter(p => Number(p.estoque_total ?? 0) <= 0).length,
+    [allProdutos],
+  );
+
   const hasActiveFilter =
     search.trim().length > 0 ||
     categoria !== 'Todos' ||
     tipoVeic !== 'Todos' ||
     marcaFiltro !== 'Todas' ||
+    filtroEstoque !== 'todos' ||
     hasActiveVehicleFilter(vehicleFilter);
 
   // Filtragem rápida de produtos com proteção contra valores nulos
@@ -330,16 +342,18 @@ export default function Produtos() {
       const matchCat = categoria === 'Todos' || p.categoria === categoria;
       const matchTipo = tipoVeic === 'Todos' || p.tipo_veiculo === tipoVeic;
       const matchMarca = marcaFiltro === 'Todas' || p.marca === marcaFiltro;
+      const matchEstoque = matchesFiltroEstoque(p.estoque_total, filtroEstoque);
       const matchVehicle = matchesVehicleFilter(p, vehicleFilter);
-      return matchSearch && matchCat && matchTipo && matchMarca && matchVehicle;
+      return matchSearch && matchCat && matchTipo && matchMarca && matchEstoque && matchVehicle;
     });
-  }, [search, categoria, tipoVeic, marcaFiltro, vehicleFilter, allProdutos]);
+  }, [search, categoria, tipoVeic, marcaFiltro, filtroEstoque, vehicleFilter, allProdutos]);
 
   const clearFilters = () => {
     setSearch('');
     setCategoria('Todos');
     setTipoVeic('Todos');
     setMarcaFiltro('Todas');
+    setFiltroEstoque('todos');
     setVehicleFilter(EMPTY_VEHICLE_FILTER);
   };
 
@@ -521,6 +535,31 @@ export default function Produtos() {
               <X size={13} /> Limpar filtros
             </button>
           )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+            Estoque:
+          </span>
+          {([
+            { id: 'todos', label: `Todos (${allProdutos.length})`, activeClass: 'bg-primary text-primary-foreground border-primary' },
+            { id: 'com_estoque', label: `Com estoque (${qtdComEstoque})`, activeClass: 'bg-emerald-600 text-white border-emerald-600' },
+            { id: 'sem_estoque', label: `Sem estoque (${qtdSemEstoque})`, activeClass: 'bg-amber-600 text-white border-amber-600' },
+          ] as const).map(opt => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setFiltroEstoque(opt.id)}
+              className={cn(
+                'px-2.5 py-1 rounded-full border text-xs font-semibold transition-colors',
+                filtroEstoque === opt.id
+                  ? opt.activeClass
+                  : 'bg-background text-muted-foreground hover:text-foreground hover:border-primary/40',
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
 
         <FiltroVeiculoPecas

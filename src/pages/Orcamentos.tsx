@@ -14,6 +14,7 @@ import {
   hasActiveVehicleFilter,
   type VehicleFilterState,
 } from '@/lib/vehicle-catalog';
+import { type FiltroEstoque } from '@/lib/dashboard-vendas-utils';
 import DanfeModal from '@/components/DanfeModal';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
 import EtiquetaTransporteModal, { EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
@@ -64,6 +65,7 @@ export default function Orcamentos() {
   const [showAlterarCliente, setShowAlterarCliente] = useState(false);
   const [buscaClienteFechamento, setBuscaClienteFechamento] = useState('');
   const [produtoSearch, setProdutoSearch] = useState('');
+  const [filtroEstoqueBusca, setFiltroEstoqueBusca] = useState<FiltroEstoque>('todos');
   const [vehicleFilter, setVehicleFilter] = useState<VehicleFilterState>(EMPTY_VEHICLE_FILTER);
   const [showVehicleFilter, setShowVehicleFilter] = useState(false);
   const [itens, setItens] = useState<ItemLocal[]>([]);
@@ -103,7 +105,7 @@ export default function Orcamentos() {
 
   const { data: clientes } = useClientes(clienteSearch);
   const { data: clientesFechamentoList } = useClientes(buscaClienteFechamento);
-  const { data: produtos } = useProdutos(produtoSearch, vehicleFilter);
+  const { data: produtos } = useProdutos(produtoSearch, vehicleFilter, filtroEstoqueBusca);
   const { data: orcamentos, isLoading } = useOrcamentos();
   const { data: itensDetail } = useItensOrcamento(selectedId);
   const { data: empresa } = useEmpresa();
@@ -1727,7 +1729,33 @@ export default function Orcamentos() {
             <div className="flex flex-wrap items-center gap-2 mb-3">
               <Package size={16} className="text-primary" />
               <h2 className="font-semibold text-sm">Adicionar Peças</h2>
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex rounded-lg border bg-background p-0.5 text-[11px] font-semibold">
+                  {([
+                    { id: 'todos', label: 'Todos', activeClass: 'bg-primary text-primary-foreground' },
+                    { id: 'com_estoque', label: 'Com estoque', activeClass: 'bg-emerald-600 text-white' },
+                    { id: 'sem_estoque', label: 'Sem estoque', activeClass: 'bg-amber-600 text-white' },
+                  ] as const).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setFiltroEstoqueBusca(opt.id);
+                        if (produtoSearch.trim().length > 1 || hasActiveVehicleFilter(vehicleFilter)) {
+                          setShowProdutoDD(true);
+                        }
+                      }}
+                      className={cn(
+                        'px-2 py-1 rounded-md transition-colors',
+                        filtroEstoqueBusca === opt.id
+                          ? opt.activeClass
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowVehicleFilter(v => !v)}
@@ -1777,29 +1805,38 @@ export default function Orcamentos() {
               >
                 <Plus size={16} />
               </button>
-              {showProdutoDD && produtos && produtos.length > 0 && (
+              {showProdutoDD && (produtoSearch.trim().length > 1 || hasActiveVehicleFilter(vehicleFilter)) && produtos && (
                 <div className="absolute top-full left-0 right-0 mt-1 bg-background border rounded-xl shadow-lg z-20 overflow-hidden">
-                  {produtos.map(p => (
-                    <button
-                      key={p.id}
-                      className="w-full px-4 py-3 text-left hover:bg-muted/50 transition-colors border-b last:border-0 flex items-center justify-between"
-                      onMouseDown={() => addItem(p)}
-                    >
-                      <div>
-                        <p className="text-sm font-medium">{p.nome}</p>
-                        <p className="text-xs text-muted-foreground truncate max-w-[420px] whitespace-nowrap">
-                          {p.codigo_interno ? `Int: ${p.codigo_interno}` : ''}
-                          {p.codigo_fabrica ? ` · Fáb: ${p.codigo_fabrica}` : ''}
-                          {p.marca ? ` · ${p.marca}` : ''}
-                          {p.aplicacao ? ` · ${p.aplicacao}` : ''}
-                        </p>
-                      </div>
-                      <div className="text-right ml-4">
-                        <p className="text-sm font-bold text-primary">{fmt(p.preco_venda)}</p>
-                        <p className="text-xs text-muted-foreground">{p.estoque_total} em estoque</p>
-                      </div>
-                    </button>
-                  ))}
+                  {produtos.length === 0 ? (
+                    <div className="px-4 py-3 text-xs text-muted-foreground text-center">
+                      Nenhuma peça encontrada para o filtro selecionado
+                      {filtroEstoqueBusca === 'com_estoque' ? ' (com estoque).' : filtroEstoqueBusca === 'sem_estoque' ? ' (sem estoque).' : '.'}
+                    </div>
+                  ) : (
+                    produtos.map(p => (
+                      <button
+                        key={p.id}
+                        className="w-full px-4 py-3 text-left hover:bg-muted/50 transition-colors border-b last:border-0 flex items-center justify-between"
+                        onMouseDown={() => addItem(p)}
+                      >
+                        <div>
+                          <p className="text-sm font-medium">{p.nome}</p>
+                          <p className="text-xs text-muted-foreground truncate max-w-[420px] whitespace-nowrap">
+                            {p.codigo_interno ? `Int: ${p.codigo_interno}` : ''}
+                            {p.codigo_fabrica ? ` · Fáb: ${p.codigo_fabrica}` : ''}
+                            {p.marca ? ` · ${p.marca}` : ''}
+                            {p.aplicacao ? ` · ${p.aplicacao}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right ml-4 shrink-0">
+                          <p className="text-sm font-bold text-primary">{fmt(p.preco_venda)}</p>
+                          <p className={cn('text-xs font-medium', p.estoque_total <= 0 ? 'text-destructive' : 'text-emerald-600 dark:text-emerald-400')}>
+                            {p.estoque_total <= 0 ? 'Sem estoque' : `${p.estoque_total} em estoque`}
+                          </p>
+                        </div>
+                      </button>
+                    ))
+                  )}
                 </div>
               )}
             </div>

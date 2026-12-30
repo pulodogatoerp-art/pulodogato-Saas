@@ -3,6 +3,7 @@ import {
   classificarFormaPagamento,
   contarContasVencendo,
   filtrarVendasLista,
+  matchesFiltroEstoque,
   resumirFaturamentoPorFormaPagamento,
   resumirVendasDashboard,
   type VendaResumoItem,
@@ -179,5 +180,25 @@ describe('dashboard-vendas-utils', () => {
     );
     expect(filtradoLink.qtd).toBe(1);
     expect(filtradoLink.totalValor).toBe(300);
+  });
+
+  it('filtra itens por disponibilidade de estoque (todos, com estoque, sem estoque)', () => {
+    expect(matchesFiltroEstoque(5, 'todos')).toBe(true);
+    expect(matchesFiltroEstoque(0, 'todos')).toBe(true);
+    expect(matchesFiltroEstoque(null, 'todos')).toBe(true);
+
+    expect(matchesFiltroEstoque(1, 'com_estoque')).toBe(true);
+    expect(matchesFiltroEstoque(5, 'com_estoque')).toBe(true);
+    expect(matchesFiltroEstoque(0, 'com_estoque')).toBe(false);
+    expect(matchesFiltroEstoque(-1, 'com_estoque')).toBe(false);
+    expect(matchesFiltroEstoque(null, 'com_estoque')).toBe(false);
+    expect(matchesFiltroEstoque(undefined, 'com_estoque')).toBe(false);
+
+    expect(matchesFiltroEstoque(0, 'sem_estoque')).toBe(true);
+    expect(matchesFiltroEstoque(-1, 'sem_estoque')).toBe(true);
+    expect(matchesFiltroEstoque(null, 'sem_estoque')).toBe(true);
+    expect(matchesFiltroEstoque(undefined, 'sem_estoque')).toBe(true);
+    expect(matchesFiltroEstoque(1, 'sem_estoque')).toBe(false);
+    expect(matchesFiltroEstoque(5, 'sem_estoque')).toBe(false);
   });
 });
