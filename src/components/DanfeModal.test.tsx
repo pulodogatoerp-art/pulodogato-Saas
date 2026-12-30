@@ -170,11 +170,11 @@ describe('DanfeModal (impressão isolada)', () => {
     expect(document.title).toBe('Pulo do Gato ERP');
   });
 
-  it('alterna para Etiqueta Caixa (ML) em 1 clique trocando printing-danfe por printing-etiqueta', () => {
+  it('alterna para Etiqueta Caixa (A4) em 1 clique trocando printing-danfe por printing-etiqueta', () => {
     render(<DanfeModal dados={dadosDevolucaoMock} resultado={resultadoMock} onClose={() => {}} />);
 
     expect(document.body.classList.contains('printing-danfe')).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: /Etiqueta Caixa \(ML\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Etiqueta Caixa \(A4\)/i }));
 
     expect(document.body.classList.contains('printing-danfe')).toBe(false);
     expect(document.body.classList.contains('printing-etiqueta')).toBe(true);

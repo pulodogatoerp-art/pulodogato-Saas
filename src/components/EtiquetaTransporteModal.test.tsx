@@ -42,7 +42,7 @@ const dadosEtiquetaNFe = {
   ],
 };
 
-describe('EtiquetaTransporteModal (padrão Mercado Livre / DANFE Simplificado)', () => {
+describe('EtiquetaTransporteModal (formato A4 / DANFE Simplificado)', () => {
   const originalTitle = document.title;
 
   beforeEach(() => {
@@ -70,6 +70,8 @@ describe('EtiquetaTransporteModal (padrão Mercado Livre / DANFE Simplificado)',
     const portal = document.body.querySelector(':scope > .etiqueta-print-portal');
     expect(portal).not.toBeNull();
     expect(portal?.querySelector('.etiqueta-print-sheet')).not.toBeNull();
+    expect(portal?.querySelector('.etiqueta-print-sheet')?.getAttribute('data-print-format')).toBe('A4');
+    expect(screen.getByText(/Formato A4/i)).toBeInTheDocument();
 
     expect(screen.getByText('DANFE SIMPLIFICADO - ETIQUETA')).toBeInTheDocument();
     expect(screen.getByText('Chave de Acesso NF-e')).toBeInTheDocument();

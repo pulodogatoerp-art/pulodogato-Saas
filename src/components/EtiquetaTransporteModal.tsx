@@ -63,7 +63,7 @@ function BarcodeEtiqueta({ value }: { value: string }) {
   }
   let x = 6;
   return (
-    <svg viewBox="0 0 320 42" className="w-full h-10 object-contain" preserveAspectRatio="none">
+    <svg viewBox="0 0 320 42" className="w-full h-14 sm:h-16 print:h-16 object-contain" preserveAspectRatio="none">
       <rect width="320" height="42" fill="#fff" />
       {bars.slice(0, 92).map((width, idx) => {
         const cx = x;
@@ -152,14 +152,14 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
 
   const content = (
     <div className="etiqueta-print-portal fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto print:p-0 print:bg-white print:static">
-      <div className="relative w-full max-w-lg bg-background rounded-2xl shadow-2xl overflow-hidden my-auto border print:border-none print:shadow-none print:rounded-none print:w-full print:max-w-none">
+      <div className="relative w-full max-w-3xl bg-background rounded-2xl shadow-2xl overflow-hidden my-auto border print:border-none print:shadow-none print:rounded-none print:w-full print:max-w-none">
         {/* Header de Ações (Oculto na Impressão) */}
         <div className="flex items-center justify-between px-5 py-3.5 bg-slate-900 text-white print:hidden">
           <div className="flex items-center gap-2">
             <Truck className="text-amber-400" size={20} />
             <div>
               <span className="font-semibold text-sm block leading-none">
-                Etiqueta de Caixa · Padrão Mercado Livre (100×150mm)
+                Etiqueta de Transporte · Formato A4 (Ajuste Automático)
               </span>
               <span className="text-[10px] text-slate-300 font-mono">
                 {temDocumentoFiscal
@@ -298,117 +298,118 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
           </div>
         </div>
 
-        {/* Etiqueta de Transporte (Área Impressa - 100×150mm Padrão Mercado Livre / DANFE Simplificado) */}
+        {/* Etiqueta de Transporte (Área Impressa - Formato A4 / DANFE Simplificado) */}
         <div className="p-4 bg-slate-100/70 print:p-0 print:bg-white">
           <div
-            className="etiqueta-print-sheet mx-auto bg-white text-black border-2 border-black p-2.5 space-y-2"
+            data-print-format="A4"
+            className="etiqueta-print-sheet mx-auto bg-white text-black border-2 border-black flex flex-col gap-3.5 p-5 print:p-[7mm]"
             style={{
               width: '100%',
-              maxWidth: '375px',
+              maxWidth: '720px',
               fontFamily: 'Arial, Helvetica, sans-serif',
-              fontSize: '10px',
+              fontSize: '13px',
             }}
           >
             {/* Tarja Superior DANFE Simplificado */}
-            <div className="border-b-2 border-black pb-1.5">
-              <div className="flex items-center justify-between gap-1.5 bg-black text-white px-2 py-1">
-                <span className="font-black text-[10px] tracking-wide uppercase">
+            <div className="border-b-2 border-black pb-2">
+              <div className="flex items-center justify-between gap-2 bg-black text-white px-3 py-1.5">
+                <span className="font-black text-sm tracking-wide uppercase">
                   {tituloEtiqueta}
                 </span>
-                <span className="font-mono font-bold text-[9px] shrink-0">
+                <span className="font-mono font-bold text-xs shrink-0">
                   {isDevolucao ? 'DEVOLUÇÃO · 1-SAÍDA' : '1 - SAÍDA'}
                 </span>
               </div>
 
               <div
                 style={{ display: 'grid', gridTemplateColumns: '52% 48%' }}
-                className="border-x border-b border-black text-[9px]"
+                className="border-x border-b border-black text-xs"
               >
-                <div className="min-w-0 px-1.5 py-1 border-r border-black">
-                  <span className="block text-[7px] uppercase text-gray-700 font-bold">
+                <div className="min-w-0 px-2.5 py-1.5 border-r border-black">
+                  <span className="block text-[10px] uppercase text-gray-700 font-bold">
                     {temDocumentoFiscal ? (isNfce ? 'NFC-e / Série' : 'NF-e / Série') : 'Pedido'}
                   </span>
-                  <span className="font-black text-[11px]">
+                  <span className="font-black text-base">
                     {temDocumentoFiscal
                       ? `Nº ${String(numeroDocumento).padStart(6, '0')} · S${serieDocumento}`
                       : dados.numeroVenda}
                   </span>
                 </div>
-                <div className="min-w-0 px-1.5 py-1 text-right">
-                  <span className="block text-[7px] uppercase text-gray-700 font-bold">Emissão</span>
-                  <span className="font-bold text-[10px]">
+                <div className="min-w-0 px-2.5 py-1.5 text-right">
+                  <span className="block text-[10px] uppercase text-gray-700 font-bold">Emissão</span>
+                  <span className="font-bold text-sm">
                     {dados.dataEmissao.toLocaleDateString('pt-BR')}
                   </span>
                 </div>
               </div>
 
               {dados.protocolo && dados.protocolo !== '—' && (
-                <div className="border-x border-b border-black px-1.5 py-0.5 text-[8px] font-mono flex justify-between">
+                <div className="border-x border-b border-black px-2.5 py-1 text-xs font-mono flex justify-between">
                   <span className="font-bold uppercase text-gray-700">Protocolo:</span>
                   <span className="font-bold">{dados.protocolo}</span>
                 </div>
               )}
             </div>
 
-            {/* Código de Barras & Chave de Acesso (Topo - Padrão Leitura Caixa ML) */}
-            <div className="border border-black p-1.5 text-center bg-white">
+            {/* Código de Barras & Chave de Acesso */}
+            <div className="border border-black p-2.5 text-center bg-white">
               <BarcodeEtiqueta value={chaveLimpa || dados.numeroVenda} />
               {chaveLimpa ? (
                 <>
-                  <p className="text-[7px] font-bold uppercase text-gray-700 mt-0.5">
+                  <p className="text-[10px] font-bold uppercase text-gray-700 mt-1">
                     Chave de Acesso {isNfce ? 'NFC-e' : 'NF-e'}
                   </p>
-                  <p className="text-[8.5px] font-mono font-bold tracking-tight leading-tight break-all">
+                  <p className="text-xs font-mono font-bold tracking-wide leading-snug break-all">
                     {formatarChave(chaveLimpa)}
                   </p>
                 </>
               ) : (
-                <p className="text-[8.5px] font-mono font-bold mt-0.5">{dados.numeroVenda}</p>
+                <p className="text-xs font-mono font-bold mt-1">{dados.numeroVenda}</p>
               )}
             </div>
 
             {/* DESTINATÁRIO (Destaque Principal para Leitura do Entregador) */}
             <div className="border-2 border-black">
-              <div className="bg-black text-white px-2 py-0.5 flex items-center justify-between text-[9px] font-black uppercase">
-                <span className="flex items-center gap-1">
-                  <MapPin size={10} /> Destinatário
+              <div className="bg-black text-white px-3 py-1.5 flex items-center justify-between text-xs font-black uppercase">
+                <span className="flex items-center gap-1.5">
+                  <MapPin size={14} /> Destinatário
                 </span>
-                <span className="font-mono text-[10px]">
+                <span className="font-mono text-sm">
                   {destCep ? `CEP ${destCep}` : 'SEM CEP'}
                 </span>
               </div>
-              <div className="p-2 space-y-0.5 leading-tight">
-                <p className="font-black text-[13px] uppercase break-words">{destNome}</p>
+              <div className="p-3.5 space-y-1 leading-snug">
+                <p className="font-black text-xl uppercase break-words">{destNome}</p>
                 {(dados.destinatario.cpfCnpj || dados.destinatario.ie) && (
-                  <p className="text-[8.5px] font-mono">
+                  <p className="text-xs font-mono">
                     {dados.destinatario.cpfCnpj ? `CPF/CNPJ: ${dados.destinatario.cpfCnpj}` : ''}
                     {dados.destinatario.ie ? ` · IE: ${dados.destinatario.ie}` : ''}
                   </p>
                 )}
-                {destEnd && <p className="text-[10.5px] font-bold pt-0.5">{destEnd}</p>}
-                <p className="text-[11px] font-black uppercase">{destCidadeUf}</p>
-                {destTel && <p className="text-[9px] font-medium">Fone: {destTel}</p>}
+                {destEnd && <p className="text-base font-bold pt-0.5">{destEnd}</p>}
+                <p className="text-lg font-black uppercase">{destCidadeUf}</p>
+                {destTel && <p className="text-sm font-medium">Fone: {destTel}</p>}
               </div>
             </div>
 
             {/* REMETENTE / EMITENTE */}
             <div
-              style={{ display: 'grid', gridTemplateColumns: '44px 1fr' }}
-              className="border border-black p-1.5 gap-2 items-center"
+              style={{ display: 'grid', gridTemplateColumns: '64px 1fr' }}
+              className="border border-black p-2.5 gap-3 items-center"
             >
               <img
                 src={logoGAutopecas}
                 alt={dados.remetente.nomeFantasia || 'Logo Remetente'}
-                className="w-11 h-11 object-contain border border-gray-300 bg-white"
+                className="w-16 h-16 object-contain border border-gray-300 bg-white"
               />
-              <div className="min-w-0 leading-tight text-[8.5px]">
-                <span className="block text-[7px] font-bold uppercase text-gray-700">
+              <div className="min-w-0 leading-snug text-xs">
+                <span className="block text-[10px] font-bold uppercase text-gray-700">
                   Remetente / Emitente
                 </span>
-                <p className="font-black text-[9.5px] uppercase truncate">
+                <p className="font-black text-sm uppercase truncate">
                   {dados.remetente.razaoSocial || dados.remetente.nomeFantasia || 'G Autopeças & Acessórios'}
                 </p>
-                <p className="font-mono text-[8px]">
+                <p className="font-mono text-xs">
                   {dados.remetente.cnpj ? `CNPJ: ${dados.remetente.cnpj}` : ''}
                   {dados.remetente.ie ? ` · IE: ${dados.remetente.ie}` : ''}
                 </p>
@@ -429,22 +430,22 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
                 display: 'grid',
                 gridTemplateColumns: exibirValor ? '48% 26% 26%' : '65% 35%',
               }}
-              className="border border-black text-[8.5px]"
+              className="border border-black text-xs"
             >
-              <div className="min-w-0 px-1.5 py-1 border-r border-black">
-                <span className="block text-[6.8px] uppercase text-gray-700 font-bold">
+              <div className="min-w-0 px-2.5 py-2 border-r border-black">
+                <span className="block text-[10px] uppercase text-gray-700 font-bold">
                   Transportadora / Envio
                 </span>
-                <span className="font-bold uppercase leading-tight block break-words">
+                <span className="font-bold uppercase leading-snug block break-words">
                   {transportadora}
                 </span>
               </div>
               <div
                 className={
-                  exibirValor ? 'min-w-0 px-1.5 py-1 border-r border-black' : 'min-w-0 px-1.5 py-1'
+                  exibirValor ? 'min-w-0 px-2.5 py-2 border-r border-black' : 'min-w-0 px-2.5 py-2'
                 }
               >
-                <span className="block text-[6.8px] uppercase text-gray-700 font-bold">
+                <span className="block text-[10px] uppercase text-gray-700 font-bold">
                   Vol. / Peso
                 </span>
                 <span className="font-bold block">
@@ -453,43 +454,43 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
                 </span>
               </div>
               {exibirValor && (
-                <div className="min-w-0 px-1.5 py-1 text-right">
-                  <span className="block text-[6.8px] uppercase text-gray-700 font-bold">
+                <div className="min-w-0 px-2.5 py-2 text-right">
+                  <span className="block text-[10px] uppercase text-gray-700 font-bold">
                     Valor Nota
                   </span>
-                  <span className="font-black font-mono text-[9.5px]">{fmt(dados.valorTotal)}</span>
+                  <span className="font-black font-mono text-base">{fmt(dados.valorTotal)}</span>
                 </div>
               )}
             </div>
 
             {/* RESUMO DOS ITENS (Opcional na caixa) */}
             {exibirItens && dados.itens.length > 0 && (
-              <div className="border border-black p-1.5 space-y-0.5">
-                <div className="flex items-center justify-between text-[7.5px] font-bold uppercase border-b border-gray-400 pb-0.5">
-                  <span className="flex items-center gap-1">
-                    <Package size={9} /> Conteúdo Resumido ({dados.itens.length})
+              <div className="border border-black p-2.5 space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase border-b border-gray-400 pb-1">
+                  <span className="flex items-center gap-1.5">
+                    <Package size={12} /> Conteúdo Resumido ({dados.itens.length})
                   </span>
                   {dados.naturezaOperacao && (
-                    <span className="truncate max-w-[160px] text-[7px] font-normal">
+                    <span className="truncate max-w-[320px] text-[10px] font-normal">
                       {dados.naturezaOperacao}
                     </span>
                   )}
                 </div>
-                <div className="space-y-0.5 text-[8.5px]">
+                <div className="space-y-1 text-xs">
                   {dados.itens.slice(0, 7).map((it, idx) => (
                     <div key={idx} className="flex justify-between gap-2">
                       <span className="truncate font-medium">
                         {it.quantidade}x {it.descricao}
                       </span>
                       {it.codigo && (
-                        <span className="font-mono text-[7.5px] text-gray-700 shrink-0">
+                        <span className="font-mono text-[11px] text-gray-700 shrink-0">
                           {it.codigo}
                         </span>
                       )}
                     </div>
                   ))}
                   {dados.itens.length > 7 && (
-                    <p className="text-[7.5px] text-gray-700 italic">
+                    <p className="text-[11px] text-gray-700 italic">
                       + {dados.itens.length - 7} outro(s) item(ns) na nota
                     </p>
                   )}
@@ -498,17 +499,19 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
             )}
 
             {/* OBSERVAÇÃO + RODAPÉ FISCAL */}
-            {observacao && (
-              <div className="text-center bg-black text-white text-[9px] font-black py-1 px-2 uppercase tracking-wider">
-                {observacao}
-              </div>
-            )}
+            <div className="mt-auto space-y-1.5">
+              {observacao && (
+                <div className="text-center bg-black text-white text-sm font-black py-2 px-3 uppercase tracking-wider">
+                  {observacao}
+                </div>
+              )}
 
-            {temDocumentoFiscal && (
-              <p className="text-[7px] text-center text-gray-700 leading-tight">
-                DANFE Simplificado · Consulte em www.nfe.fazenda.gov.br/portal
-              </p>
-            )}
+              {temDocumentoFiscal && (
+                <p className="text-[10px] text-center text-gray-700 leading-tight">
+                  DANFE Simplificado · Consulte em www.nfe.fazenda.gov.br/portal
+                </p>
+              )}
+            </div>
           </div>
         </div>
       </div>

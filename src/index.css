@@ -224,9 +224,9 @@
   }
 }
 
-@page etiqueta-100x150 {
-  size: 100mm 150mm;
-  margin: 2mm;
+@page etiqueta-a4 {
+  size: A4 portrait;
+  margin: 10mm;
 }
 
 @media print {
@@ -248,7 +248,7 @@
   }
 
   .etiqueta-print-portal {
-    page: etiqueta-100x150;
+    page: etiqueta-a4;
     position: static !important;
     inset: auto !important;
     display: block !important;
@@ -262,12 +262,16 @@
   }
 
   .etiqueta-print-sheet {
-    width: 96mm !important;
-    max-width: 96mm !important;
+    width: 100% !important;
+    max-width: 190mm !important;
+    min-height: 250mm !important;
     margin: 0 auto !important;
-    padding: 2.5mm !important;
+    padding: 7mm !important;
+    box-sizing: border-box !important;
     border-radius: 0 !important;
     box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
 

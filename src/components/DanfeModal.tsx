@@ -245,10 +245,10 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
               type="button"
               onClick={() => setModoEtiqueta(true)}
               className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors flex items-center gap-1.5 shadow-sm"
-              title="Gerar Etiqueta Reduzida para Caixa (Padrão Mercado Livre 100×150mm)"
+              title="Gerar Etiqueta de Transporte para Caixa (Formato A4)"
             >
               <Truck size={14} />
-              Etiqueta Caixa (ML)
+              Etiqueta Caixa (A4)
             </button>
 
             <button
