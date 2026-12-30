@@ -1,10 +1,15 @@
 import { useAppContext } from '@/components/Layout';
-import { ShoppingCart, Loader2, Eye, X, FileText, Printer, Download, CheckCircle, AlertCircle, Send, Receipt, UserCheck, XCircle, Truck } from 'lucide-react';
+import { ShoppingCart, Loader2, Eye, X, FileText, Printer, Download, CheckCircle, AlertCircle, Send, Receipt, UserCheck, XCircle, Truck, Search } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
+import {
+  filtrarVendasLista,
+  type PeriodoFiltroVendas,
+  type StatusFiscalFiltroVendas,
+} from '@/lib/dashboard-vendas-utils';
 import {
   NFeVendaData,
   NFeResultado,
@@ -105,6 +110,11 @@ export default function Vendas() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const { data: itensDetail } = useItensVenda(selectedId);
 
+  // Filtros do histórico de vendas
+  const [busca, setBusca] = useState('');
+  const [periodoFiltro, setPeriodoFiltro] = useState<PeriodoFiltroVendas>('todos');
+  const [statusFiscalFiltro, setStatusFiscalFiltro] = useState<StatusFiscalFiltroVendas>('todos');
+
   // Estados para Emissão e Visualização
   const [vendaParaEmitir, setVendaParaEmitir] = useState<VendaDB | null>(null);
   const [tipoDocumentoEmissao, setTipoDocumentoEmissao] = useState<TipoDocumentoFiscal>('nfce');
@@ -129,6 +139,18 @@ export default function Vendas() {
   });
 
   const selectedVenda = vendas?.find(v => v.id === selectedId);
+
+  const vendasFiltradas = useMemo(
+    () =>
+      filtrarVendasLista(
+        vendas ?? [],
+        { busca, periodo: periodoFiltro, statusFiscal: statusFiscalFiltro },
+        (id) => getVendaNFeRecord(id),
+      ),
+    [vendas, busca, periodoFiltro, statusFiscalFiltro],
+  );
+
+  const temFiltroAtivo = busca.trim() !== '' || periodoFiltro !== 'todos' || statusFiscalFiltro !== 'todos';
 
   // Iniciar fluxo de emissão
   const handleAbrirEmissao = async (venda: VendaDB, tipoPref: TipoDocumentoFiscal = 'nfce') => {
@@ -500,25 +522,111 @@ export default function Vendas() {
         </div>
       ) : (
         <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
-          <div className="flex items-center gap-2 px-5 py-4 border-b">
-            <ShoppingCart size={16} className="text-primary" />
-            <h2 className="font-semibold text-sm">Histórico de Vendas & Documentos Fiscais</h2>
+          <div className="px-4 sm:px-5 py-4 border-b space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShoppingCart size={16} className="text-primary" />
+                <h2 className="font-semibold text-sm">Histórico de Vendas & Documentos Fiscais</h2>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Exibindo <strong className="text-foreground">{vendasFiltradas.qtd}</strong> de {vendas.length} vendas ·{' '}
+                Total: <strong className="text-foreground">{fmt(vendasFiltradas.totalValor)}</strong>
+              </p>
+            </div>
+
+            <div className="flex flex-col lg:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  type="text"
+                  value={busca}
+                  onChange={e => setBusca(e.target.value)}
+                  placeholder="Buscar por cliente, VDA-..., nº da nota ou chave..."
+                  className="w-full rounded-lg border bg-background pl-9 pr-8 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                />
+                {busca && (
+                  <button
+                    type="button"
+                    onClick={() => setBusca('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    title="Limpar busca"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  { id: 'hoje', label: 'Hoje' },
+                  { id: '7d', label: '7 dias' },
+                  { id: 'mes', label: 'Mês' },
+                  { id: 'todos', label: 'Todos' },
+                ] as const).map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPeriodoFiltro(opt.id)}
+                    className={cn(
+                      'px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors',
+                      periodoFiltro === opt.id
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-background text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  { id: 'todos', label: 'Todas' },
+                  { id: 'emitidas', label: 'Emitidas' },
+                  { id: 'sem_nota', label: 'Sem Nota' },
+                  { id: 'canceladas', label: 'Canceladas' },
+                ] as const).map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatusFiscalFiltro(opt.id)}
+                    className={cn(
+                      'px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors',
+                      statusFiscalFiltro === opt.id
+                        ? 'bg-foreground text-background border-foreground'
+                        : 'bg-background text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+
+                {temFiltroAtivo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBusca('');
+                      setPeriodoFiltro('todos');
+                      setStatusFiscalFiltro('todos');
+                    }}
+                    className="px-2 py-1.5 text-xs font-semibold text-primary hover:underline"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-          <div className="overflow-x-auto">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Nº Venda</th>
-                  <th>Cliente</th>
-                  <th>Data</th>
-                  <th>Total</th>
-                  <th>Pagamento</th>
-                  <th>Documento Fiscal</th>
-                  <th className="text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody>
-                {vendas.map(v => {
+
+          {vendasFiltradas.lista.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              Nenhuma venda encontrada para os filtros selecionados.
+            </div>
+          ) : (
+            <>
+              {/* Visualização em Cards (Mobile / PWA) */}
+              <div className="md:hidden divide-y">
+                {vendasFiltradas.lista.map(v => {
                   const nfeRecord = getVendaNFeRecord(v.id);
                   const isCancelada = nfeRecord?.status === 'cancelada' || v.nfe_status === 'cancelada';
                   const isEmitida = !isCancelada && (nfeRecord?.status === 'autorizada' || v.nfe_status === 'autorizada');
@@ -526,132 +634,280 @@ export default function Vendas() {
                   const numDoc = nfeRecord?.numero || v.nfe_numero;
 
                   return (
-                    <tr key={v.id}>
-                      <td className="font-mono text-xs font-semibold text-primary">{v.numero}</td>
-                      <td className="font-medium">{v.cliente_nome}</td>
-                      <td className="text-muted-foreground text-sm">
-                        {new Date(v.created_at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                      </td>
-                      <td className="font-semibold">{fmt(v.total)}</td>
-                      <td>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-muted text-muted-foreground">
-                          {v.forma_pagamento}
-                        </span>
-                      </td>
-
-                      {/* Coluna de Status do Documento Fiscal */}
-                      <td>
-                        {isCancelada ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-red-500/15 text-red-600">
-                            <XCircle size={12} />
-                            {isNfce ? 'NFC-e' : 'NF-e'} Nº {numDoc} Cancelada
-                          </span>
-                        ) : isEmitida ? (
-                          <div className="flex items-center gap-1.5">
-                            {isNfce ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-600">
-                                <Receipt size={12} />
-                                NFC-e Nº {numDoc}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-blue-500/15 text-blue-600">
-                                <FileText size={12} />
-                                NF-e Nº {numDoc}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-slate-500/10 text-muted-foreground">
-                            Não emitida
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Botões de Ação */}
-                      <td className="text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {(isEmitida || isCancelada) ? (
-                            <>
-                              <button
-                                onClick={() => handleAbrirDanfeExistente(v, nfeRecord)}
-                                className={cn(
-                                  "px-2.5 py-1 text-xs font-semibold rounded-md text-white transition-colors flex items-center gap-1 shadow-sm",
-                                  isCancelada ? "bg-slate-600 hover:bg-slate-500" : isNfce ? "bg-emerald-600 hover:bg-emerald-500" : "bg-blue-600 hover:bg-blue-500"
-                                )}
-                                title={isNfce ? "Visualizar e Imprimir Cupom Fiscal (80mm)" : "Visualizar e Imprimir DANFE A4"}
-                              >
-                                {isNfce ? <Receipt size={13} /> : <Printer size={13} />}
-                                {isNfce ? 'Cupom Fiscal' : 'DANFE'}
-                              </button>
-                              {(nfeRecord?.xml || v.nfe_xml) && (
-                                <button
-                                  onClick={() => baixarXmlNFe(nfeRecord?.chaveAcesso || v.nfe_chave || '', nfeRecord?.xml || v.nfe_xml, isNfce ? 'nfce' : 'nfe')}
-                                  className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
-                                  title="Baixar XML oficial"
-                                >
-                                  <Download size={14} />
-                                </button>
-                              )}
-                              {isEmitida && (
-                                <button
-                                  onClick={() => {
-                                    setDocParaCancelar({ venda: v, nfeRecord });
-                                    setJustificativaCancelamento('');
-                                  }}
-                                  className="px-2 py-1 text-xs font-semibold rounded-md border border-red-500/40 text-red-600 hover:bg-red-500/10 transition-colors flex items-center gap-1"
-                                  title={`Cancelar ${isNfce ? 'Cupom Fiscal (NFC-e)' : 'Nota Fiscal (NF-e)'} na SEFAZ`}
-                                >
-                                  <XCircle size={13} />
-                                  Cancelar
-                                </button>
-                              )}
-                              {isCancelada && (
-                                <button
-                                  onClick={() => handleAbrirEmissao(v, isNfce ? 'nfce' : 'nfe')}
-                                  className="px-2 py-1 text-xs font-semibold rounded-md border hover:bg-muted transition-colors"
-                                  title="Emitir novo documento fiscal para esta venda"
-                                >
-                                  Reemitir
-                                </button>
-                              )}
-                            </>
-                          ) : (
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => handleAbrirEmissao(v, 'nfce')}
-                                className="px-2.5 py-1 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-500 transition-colors flex items-center gap-1 shadow-sm"
-                                title="Emitir Cupom Fiscal (NFC-e)"
-                              >
-                                <Receipt size={13} />
-                                Cupom (NFC-e)
-                              </button>
-                            </div>
-                          )}
-
-                          <button
-                            onClick={() => handleAbrirEtiquetaTransporte(v, nfeRecord)}
-                            className="px-2 py-1 text-xs font-semibold rounded-md border border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10 transition-colors flex items-center gap-1"
-                            title="Gerar Nota Resumida / Etiqueta de Transporte"
-                          >
-                            <Truck size={13} />
-                            Etiqueta
-                          </button>
-
-                          <button
-                            onClick={() => setSelectedId(v.id)}
-                            className="p-1.5 rounded-md hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
-                            title="Ver detalhes da venda"
-                          >
-                            <Eye size={14} />
-                          </button>
+                    <div key={v.id} className="p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-mono text-xs font-semibold text-primary">{v.numero}</p>
+                          <p className="font-semibold text-sm truncate">{v.cliente_nome}</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {new Date(v.created_at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                            {' · '}{v.forma_pagamento}
+                          </p>
                         </div>
-                      </td>
-                    </tr>
+                        <div className="text-right shrink-0">
+                          <p className="font-bold text-sm">{fmt(v.total)}</p>
+                          {isCancelada ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 mt-1 rounded-md text-[10px] font-semibold bg-red-500/15 text-red-600">
+                              <XCircle size={10} /> {isNfce ? 'NFC-e' : 'NF-e'} Nº {numDoc} Canc.
+                            </span>
+                          ) : isEmitida ? (
+                            <span className={cn(
+                              'inline-flex items-center gap-1 px-2 py-0.5 mt-1 rounded-md text-[10px] font-semibold',
+                              isNfce ? 'bg-emerald-500/15 text-emerald-600' : 'bg-blue-500/15 text-blue-600',
+                            )}>
+                              {isNfce ? <Receipt size={10} /> : <FileText size={10} />}
+                              {isNfce ? 'NFC-e' : 'NF-e'} Nº {numDoc}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 mt-1 rounded-md text-[10px] font-medium bg-muted text-muted-foreground">
+                              Sem nota
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {(isEmitida || isCancelada) ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleAbrirDanfeExistente(v, nfeRecord)}
+                              className={cn(
+                                'px-3 py-2 text-xs font-semibold rounded-lg text-white flex items-center gap-1.5',
+                                isCancelada ? 'bg-slate-600' : isNfce ? 'bg-emerald-600' : 'bg-blue-600',
+                              )}
+                            >
+                              {isNfce ? <Receipt size={13} /> : <Printer size={13} />}
+                              {isNfce ? 'Cupom' : 'DANFE'}
+                            </button>
+                            {(nfeRecord?.xml || v.nfe_xml) && (
+                              <button
+                                type="button"
+                                onClick={() => baixarXmlNFe(nfeRecord?.chaveAcesso || v.nfe_chave || '', nfeRecord?.xml || v.nfe_xml, isNfce ? 'nfce' : 'nfe')}
+                                className="px-2.5 py-2 text-xs font-semibold rounded-lg border flex items-center gap-1"
+                              >
+                                <Download size={13} /> XML
+                              </button>
+                            )}
+                            {isEmitida && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDocParaCancelar({ venda: v, nfeRecord });
+                                  setJustificativaCancelamento('');
+                                }}
+                                className="px-2.5 py-2 text-xs font-semibold rounded-lg border border-red-500/40 text-red-600 flex items-center gap-1"
+                              >
+                                <XCircle size={13} /> Cancelar
+                              </button>
+                            )}
+                            {isCancelada && (
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirEmissao(v, isNfce ? 'nfce' : 'nfe')}
+                                className="px-2.5 py-2 text-xs font-semibold rounded-lg border"
+                              >
+                                Reemitir
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleAbrirEmissao(v, 'nfce')}
+                              className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white flex items-center gap-1.5"
+                            >
+                              <Receipt size={13} /> Cupom (NFC-e)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAbrirEmissao(v, 'nfe')}
+                              className="px-3 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white flex items-center gap-1.5"
+                            >
+                              <FileText size={13} /> NF-e (55)
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleAbrirEtiquetaTransporte(v, nfeRecord)}
+                          className="px-2.5 py-2 text-xs font-semibold rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-400 flex items-center gap-1"
+                        >
+                          <Truck size={13} /> Etiqueta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedId(v.id)}
+                          className="px-2.5 py-2 text-xs font-semibold rounded-lg border text-muted-foreground flex items-center gap-1"
+                        >
+                          <Eye size={13} /> Ver
+                        </button>
+                      </div>
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+              </div>
+
+              {/* Visualização em Tabela (Desktop) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Nº Venda</th>
+                      <th>Cliente</th>
+                      <th>Data</th>
+                      <th>Total</th>
+                      <th>Pagamento</th>
+                      <th>Documento Fiscal</th>
+                      <th className="text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {vendasFiltradas.lista.map(v => {
+                      const nfeRecord = getVendaNFeRecord(v.id);
+                      const isCancelada = nfeRecord?.status === 'cancelada' || v.nfe_status === 'cancelada';
+                      const isEmitida = !isCancelada && (nfeRecord?.status === 'autorizada' || v.nfe_status === 'autorizada');
+                      const isNfce = (nfeRecord?.tipo || v.tipo_documento_fiscal) === 'nfce';
+                      const numDoc = nfeRecord?.numero || v.nfe_numero;
+
+                      return (
+                        <tr key={v.id}>
+                          <td className="font-mono text-xs font-semibold text-primary">{v.numero}</td>
+                          <td className="font-medium">{v.cliente_nome}</td>
+                          <td className="text-muted-foreground text-sm">
+                            {new Date(v.created_at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                          </td>
+                          <td className="font-semibold">{fmt(v.total)}</td>
+                          <td>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-muted text-muted-foreground">
+                              {v.forma_pagamento}
+                            </span>
+                          </td>
+
+                          {/* Coluna de Status do Documento Fiscal */}
+                          <td>
+                            {isCancelada ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-red-500/15 text-red-600">
+                                <XCircle size={12} />
+                                {isNfce ? 'NFC-e' : 'NF-e'} Nº {numDoc} Cancelada
+                              </span>
+                            ) : isEmitida ? (
+                              <div className="flex items-center gap-1.5">
+                                {isNfce ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-600">
+                                    <Receipt size={12} />
+                                    NFC-e Nº {numDoc}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-blue-500/15 text-blue-600">
+                                    <FileText size={12} />
+                                    NF-e Nº {numDoc}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-slate-500/10 text-muted-foreground">
+                                Não emitida
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Botões de Ação */}
+                          <td className="text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {(isEmitida || isCancelada) ? (
+                                <>
+                                  <button
+                                    onClick={() => handleAbrirDanfeExistente(v, nfeRecord)}
+                                    className={cn(
+                                      "px-2.5 py-1 text-xs font-semibold rounded-md text-white transition-colors flex items-center gap-1 shadow-sm",
+                                      isCancelada ? "bg-slate-600 hover:bg-slate-500" : isNfce ? "bg-emerald-600 hover:bg-emerald-500" : "bg-blue-600 hover:bg-blue-500"
+                                    )}
+                                    title={isNfce ? "Visualizar e Imprimir Cupom Fiscal (80mm)" : "Visualizar e Imprimir DANFE A4"}
+                                  >
+                                    {isNfce ? <Receipt size={13} /> : <Printer size={13} />}
+                                    {isNfce ? 'Cupom Fiscal' : 'DANFE'}
+                                  </button>
+                                  {(nfeRecord?.xml || v.nfe_xml) && (
+                                    <button
+                                      onClick={() => baixarXmlNFe(nfeRecord?.chaveAcesso || v.nfe_chave || '', nfeRecord?.xml || v.nfe_xml, isNfce ? 'nfce' : 'nfe')}
+                                      className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                                      title="Baixar XML oficial"
+                                    >
+                                      <Download size={14} />
+                                    </button>
+                                  )}
+                                  {isEmitida && (
+                                    <button
+                                      onClick={() => {
+                                        setDocParaCancelar({ venda: v, nfeRecord });
+                                        setJustificativaCancelamento('');
+                                      }}
+                                      className="px-2 py-1 text-xs font-semibold rounded-md border border-red-500/40 text-red-600 hover:bg-red-500/10 transition-colors flex items-center gap-1"
+                                      title={`Cancelar ${isNfce ? 'Cupom Fiscal (NFC-e)' : 'Nota Fiscal (NF-e)'} na SEFAZ`}
+                                    >
+                                      <XCircle size={13} />
+                                      Cancelar
+                                    </button>
+                                  )}
+                                  {isCancelada && (
+                                    <button
+                                      onClick={() => handleAbrirEmissao(v, isNfce ? 'nfce' : 'nfe')}
+                                      className="px-2 py-1 text-xs font-semibold rounded-md border hover:bg-muted transition-colors"
+                                      title="Emitir novo documento fiscal para esta venda"
+                                    >
+                                      Reemitir
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    onClick={() => handleAbrirEmissao(v, 'nfce')}
+                                    className="px-2.5 py-1 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-500 transition-colors flex items-center gap-1 shadow-sm"
+                                    title="Emitir Cupom Fiscal (NFC-e · Mod 65)"
+                                  >
+                                    <Receipt size={13} />
+                                    Cupom (NFC-e)
+                                  </button>
+                                  <button
+                                    onClick={() => handleAbrirEmissao(v, 'nfe')}
+                                    className="px-2.5 py-1 text-xs font-semibold rounded-md bg-blue-600 text-white hover:bg-blue-500 transition-colors flex items-center gap-1 shadow-sm"
+                                    title="Emitir Nota Fiscal Completa (NF-e · Mod 55)"
+                                  >
+                                    <FileText size={13} />
+                                    NF-e
+                                  </button>
+                                </div>
+                              )}
+
+                              <button
+                                onClick={() => handleAbrirEtiquetaTransporte(v, nfeRecord)}
+                                className="px-2 py-1 text-xs font-semibold rounded-md border border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10 transition-colors flex items-center gap-1"
+                                title="Gerar Nota Resumida / Etiqueta de Transporte"
+                              >
+                                <Truck size={13} />
+                                Etiqueta
+                              </button>
+
+                              <button
+                                onClick={() => setSelectedId(v.id)}
+                                className="p-1.5 rounded-md hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
+                                title="Ver detalhes da venda"
+                              >
+                                <Eye size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -680,15 +936,44 @@ export default function Vendas() {
             </div>
 
             <div className="p-6 space-y-5">
-              {/* Documento Fiscal: Somente Cupom Fiscal (NFC-e) */}
-              <div className="p-3.5 rounded-xl border border-emerald-500 bg-emerald-500/10">
-                <div className="flex items-center gap-2 font-bold text-sm text-foreground">
-                  <Receipt size={16} className="text-emerald-600" />
-                  Cupom Fiscal (NFC-e · Modelo 65)
-                </div>
-                <p className="text-[11px] text-muted-foreground mt-1">
-                  Emissão em bobina térmica 80mm com QR Code oficial. Para despacho de carga, utilize o botão <strong>Etiqueta</strong> na venda.
-                </p>
+              {/* Seletor de Documento Fiscal: NFC-e (65) ou NF-e (55) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setTipoDocumentoEmissao('nfce')}
+                  className={cn(
+                    'p-3.5 rounded-xl border text-left transition-all',
+                    tipoDocumentoEmissao === 'nfce'
+                      ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40'
+                      : 'bg-background hover:bg-muted/40',
+                  )}
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm text-foreground">
+                    <Receipt size={16} className="text-emerald-600" />
+                    Cupom Fiscal (NFC-e · Mod 65)
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Balcão / bobina térmica 80mm com QR Code oficial.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTipoDocumentoEmissao('nfe')}
+                  className={cn(
+                    'p-3.5 rounded-xl border text-left transition-all',
+                    tipoDocumentoEmissao === 'nfe'
+                      ? 'border-blue-500 bg-blue-500/10 ring-1 ring-blue-500/40'
+                      : 'bg-background hover:bg-muted/40',
+                  )}
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm text-foreground">
+                    <FileText size={16} className="text-blue-600" />
+                    Nota Fiscal (NF-e · Mod 55)
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    DANFE A4 completo para empresas, oficinas e despacho.
+                  </p>
+                </button>
               </div>
 
               {/* Alerta de Ambiente SEFAZ */}
