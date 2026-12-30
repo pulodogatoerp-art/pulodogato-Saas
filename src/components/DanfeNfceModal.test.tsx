@@ -94,6 +94,18 @@ describe('DanfeNfceModal (impressão isolada 80mm)', () => {
     appShell.remove();
   });
 
+  it('exibe observações / informações adicionais no cupom quando preenchidas', () => {
+    render(
+      <DanfeNfceModal
+        dados={{ ...dadosNfceMock, informacoesAdicionais: 'Placa ABC-1234 · Garantia 90 dias' }}
+        resultado={resultadoNfceMock}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText('Observações:')).toBeInTheDocument();
+    expect(screen.getByText('Placa ABC-1234 · Garantia 90 dias')).toBeInTheDocument();
+  });
+
   it('define título Cupom-NFCe ao imprimir e restaura document.title', () => {
     let titleDuringPrint = '';
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {

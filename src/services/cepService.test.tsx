@@ -5,6 +5,8 @@ import {
   formatarCep,
   formatarEnderecoCompleto,
   limparCacheCep,
+  montarEnderecoCompleto,
+  parseEnderecoCompleto,
 } from './cepService';
 import ClienteModal from '@/components/ClienteModal';
 
@@ -109,7 +111,35 @@ describe('cepService & ClienteModal', () => {
     await expect(buscarEnderecoPorCep('99999999')).rejects.toThrow('CEP não encontrado.');
   });
 
-  it('preenche automaticamente o endereço no ClienteModal ao digitar o CEP e atualizar número', async () => {
+  it('faz parse e montagem (roundtrip) de endereço estruturado e legado', () => {
+    const montado = montarEnderecoCompleto({
+      rua: 'Rua Barão do Rio Branco',
+      numero: '450',
+      bairro: 'Centro',
+      cidade: 'Campo Grande',
+      uf: 'ms',
+      cep: '79002170',
+    });
+    expect(montado).toBe('Rua Barão do Rio Branco, 450 - Centro, Campo Grande - MS, CEP 79002-170');
+    expect(parseEnderecoCompleto(montado)).toEqual({
+      rua: 'Rua Barão do Rio Branco',
+      numero: '450',
+      bairro: 'Centro',
+      cidade: 'Campo Grande',
+      uf: 'MS',
+      cep: '79002-170',
+    });
+    expect(parseEnderecoCompleto('Av. Brasil, 100 - Vila Nova, Dourados/MS')).toEqual({
+      rua: 'Av. Brasil',
+      numero: '100',
+      bairro: 'Vila Nova',
+      cidade: 'Dourados',
+      uf: 'MS',
+      cep: '',
+    });
+  });
+
+  it('preenche automaticamente rua, bairro, cidade, uf e número no ClienteModal ao digitar o CEP', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue({
       ok: true,
       status: 200,
@@ -127,17 +157,23 @@ describe('cepService & ClienteModal', () => {
     render(<ClienteModal onClose={() => {}} onSaved={() => {}} />);
 
     const cepInput = document.querySelector('input[name="cep"]') as HTMLInputElement;
-    const numeroInput = document.querySelector('input[name="numero_cep"]') as HTMLInputElement;
-    const enderecoInput = document.querySelector('input[name="endereco"]') as HTMLInputElement;
+    const ruaInput = document.querySelector('input[name="rua"]') as HTMLInputElement;
+    const numeroInput = document.querySelector('input[name="numero"]') as HTMLInputElement;
+    const bairroInput = document.querySelector('input[name="bairro"]') as HTMLInputElement;
+    const cidadeInput = document.querySelector('input[name="cidade"]') as HTMLInputElement;
+    const ufInput = document.querySelector('input[name="uf"]') as HTMLInputElement;
 
     fireEvent.change(cepInput, { target: { value: '79002070' } });
 
     await waitFor(() => {
-      expect(enderecoInput.value).toBe('Avenida Afonso Pena - Centro, Campo Grande - MS, CEP 79002-070');
+      expect(ruaInput.value).toBe('Avenida Afonso Pena');
     });
 
+    expect(bairroInput.value).toBe('Centro');
+    expect(cidadeInput.value).toBe('Campo Grande');
+    expect(ufInput.value).toBe('MS');
     fireEvent.change(numeroInput, { target: { value: '2400' } });
-    expect(enderecoInput.value).toBe('Avenida Afonso Pena, 2400 - Centro, Campo Grande - MS, CEP 79002-070');
+    expect(numeroInput.value).toBe('2400');
     expect(screen.getByDisplayValue('79002-070')).toBeInTheDocument();
   });
 });

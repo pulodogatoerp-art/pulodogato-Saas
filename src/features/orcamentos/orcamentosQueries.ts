@@ -11,6 +11,7 @@ import { type FiltroEstoque } from '@/lib/dashboard-vendas-utils';
 
 export interface ClienteDB {
   id: string; nome: string; telefone: string; email: string; cpf_cnpj: string; endereco: string;
+  cep?: string; rua?: string; numero?: string; bairro?: string; cidade?: string; uf?: string;
 }
 export interface ProdutoDB {
   id: string; codigo: string; codigo_fabrica: string; codigo_interno: string;
@@ -41,7 +42,7 @@ export function useClientes(search: string) {
   return useQuery({
     queryKey: ['clientes', search],
     queryFn: async () => {
-      let q = supabase.from('clientes').select('id, nome, telefone, email, cpf_cnpj, endereco');
+      let q = (supabase as any).from('clientes').select('id, nome, telefone, email, cpf_cnpj, endereco, cep, rua, numero, bairro, cidade, uf');
       if (search) q = q.or(`nome.ilike.%${search}%,cpf_cnpj.ilike.%${search}%`);
       const { data, error } = await q.limit(8);
       if (error) throw error;

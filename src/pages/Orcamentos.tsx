@@ -19,6 +19,7 @@ import DanfeModal from '@/components/DanfeModal';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
 import EtiquetaTransporteModal, { EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
 import CepInput from '@/components/CepInput';
+import { parseEnderecoCompleto } from '@/services/cepService';
 import { NFeVendaData, NFeResultado, emitirDocumentoFiscal } from '@/services/nfeService';
 import { carregarTodasCategorias } from '@/services/categoriasService';
 import {
@@ -474,6 +475,7 @@ export default function Orcamentos() {
   const [showWaModal, setShowWaModal] = useState(false);
   const [waNumber, setWaNumber] = useState('');
   const [formaPagamento, setFormaPagamento] = useState('Dinheiro');
+  const [observacaoNotaFiscal, setObservacaoNotaFiscal] = useState('');
 
   const [mpPixData, setMpPixData] = useState<{ qr_code: string; qr_code_base64: string; ticket_url: string; payment_id: string } | null>(null);
   const [mpInstallments, setMpInstallments] = useState<{ installments: number; installment_amount: number; total_amount: number; has_interest: boolean }[]>([]);
@@ -488,33 +490,46 @@ export default function Orcamentos() {
     const ufPadrao = configFiscal?.['empresa_uf'] || 'MS';
     const cepPadrao = configFiscal?.['empresa_cep'] || '79000-000';
 
-    const aplicarCliente = (cpf?: string | null, endereco?: string | null) => {
+    const aplicarCliente = (
+      cpf?: string | null,
+      cli?: {
+        endereco?: string | null;
+        rua?: string | null;
+        numero?: string | null;
+        bairro?: string | null;
+        cidade?: string | null;
+        uf?: string | null;
+        cep?: string | null;
+      } | null,
+    ) => {
       if (cancelled) return;
       const rawCpf = (cpf || '').trim();
+      const parsedEnd = parseEnderecoCompleto(cli?.endereco);
+      const ruaNum = [cli?.rua || parsedEnd.rua, cli?.numero || parsedEnd.numero].filter(Boolean).join(', ');
       setDestNfeFechamento({
         cpfCnpj: rawCpf.replace(/\D/g, '') === '00000000000' ? '' : rawCpf,
-        cep: cepPadrao,
-        endereco: endereco?.trim() || '',
-        bairro: 'Centro',
-        cidade: cidadePadrao,
-        uf: ufPadrao,
+        cep: cli?.cep || parsedEnd.cep || cepPadrao,
+        endereco: ruaNum || cli?.endereco?.trim() || '',
+        bairro: cli?.bairro || parsedEnd.bairro || 'Centro',
+        cidade: cli?.cidade || parsedEnd.cidade || cidadePadrao,
+        uf: (cli?.uf || parsedEnd.uf || ufPadrao).toUpperCase(),
       });
     };
 
     if (clienteFechamento) {
-      aplicarCliente(clienteFechamento.cpf_cnpj, clienteFechamento.endereco);
+      aplicarCliente(clienteFechamento.cpf_cnpj, clienteFechamento);
     } else if (selectedOrc.cliente_id) {
-      aplicarCliente(selectedOrc.cliente_cpf_cnpj, '');
-      void supabase
+      aplicarCliente(selectedOrc.cliente_cpf_cnpj, null);
+      void (supabase as any)
         .from('clientes')
-        .select('cpf_cnpj, endereco')
+        .select('cpf_cnpj, endereco, rua, numero, bairro, cidade, uf, cep')
         .eq('id', selectedOrc.cliente_id)
         .maybeSingle()
-        .then(({ data }) => {
-          if (data) aplicarCliente(data.cpf_cnpj || selectedOrc.cliente_cpf_cnpj, data.endereco);
+        .then(({ data }: { data: any }) => {
+          if (data) aplicarCliente(data.cpf_cnpj || selectedOrc.cliente_cpf_cnpj, data);
         });
     } else {
-      aplicarCliente(selectedOrc.cliente_cpf_cnpj, '');
+      aplicarCliente(selectedOrc.cliente_cpf_cnpj, null);
     }
 
     return () => {
@@ -617,6 +632,7 @@ export default function Orcamentos() {
             freteValor: Number(selectedOrc.frete_valor) || 0,
             totalProdutos: itensDetail.reduce((acc, it) => acc + Number(it.subtotal), 0),
             totalVenda: Number(selectedOrc.total),
+            informacoesAdicionais: observacaoNotaFiscal.trim() || undefined,
             cscId: ambiente === 'homologacao'
               ? (configFiscal?.['nfce_id_csc_homologacao'] || configFiscal?.['nfce_id_csc'] || '000001')
               : (configFiscal?.['nfce_id_csc'] || '000001'),
@@ -1103,11 +1119,11 @@ export default function Orcamentos() {
         {/* Modal Finalizar Venda */}
         {showFinalizarModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => { setShowFinalizarModal(false); setMpPixData(null); setMpInstallments([]); setMpCardLink(null); }} />
+            <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => { setShowFinalizarModal(false); setObservacaoNotaFiscal(''); setMpPixData(null); setMpInstallments([]); setMpCardLink(null); }} />
             <div className="relative bg-background rounded-2xl shadow-lg w-full max-w-lg animate-fade-in max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between px-6 py-4 border-b sticky top-0 bg-background rounded-t-2xl z-10">
                 <h2 className="font-bold text-lg">Finalizar Venda</h2>
-                <button onClick={() => { setShowFinalizarModal(false); setMpPixData(null); setMpInstallments([]); setMpCardLink(null); }} className="p-1.5 rounded-lg hover:bg-muted transition-colors">
+                <button onClick={() => { setShowFinalizarModal(false); setObservacaoNotaFiscal(''); setMpPixData(null); setMpInstallments([]); setMpCardLink(null); }} className="p-1.5 rounded-lg hover:bg-muted transition-colors">
                   <X size={18} />
                 </button>
               </div>
@@ -1393,6 +1409,27 @@ export default function Orcamentos() {
                           Recomendado informar o CPF/CNPJ do cliente para emissão de NF-e (Mod. 55).
                         </p>
                       )}
+                    </div>
+                  )}
+
+                  {emissaoFiscal !== 'nenhum' && (
+                    <div className="pt-2 border-t border-primary/20 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <label className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Observações da Nota (Opcional)
+                        </label>
+                        <span className="text-[10px] font-mono text-muted-foreground">
+                          {observacaoNotaFiscal.length}/500
+                        </span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        maxLength={500}
+                        value={observacaoNotaFiscal}
+                        onChange={e => setObservacaoNotaFiscal(e.target.value)}
+                        placeholder="Ex: Placa ABC-1234, KM 85.000, garantia de 90 dias..."
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs resize-none focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      />
                     </div>
                   )}
                 </div>

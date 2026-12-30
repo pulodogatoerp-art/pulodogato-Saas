@@ -351,6 +351,16 @@ export default function DanfeNfceModal({ dados, resultado, onClose }: DanfeNfceM
               )}
             </div>
 
+            {/* Observações / Informações Adicionais */}
+            {dados.informacoesAdicionais?.trim() && (
+              <div className="py-2 border-b border-dashed border-gray-400 text-[9px] leading-tight">
+                <p className="font-bold uppercase mb-0.5">Observações:</p>
+                <p className="text-gray-800 whitespace-pre-wrap break-words">
+                  {dados.informacoesAdicionais.trim()}
+                </p>
+              </div>
+            )}
+
             {/* Rodapé Fiscal */}
             <div className="pt-2 text-center text-[8px] text-gray-600 space-y-0.5">
               <p>Consulte pela Chave de Acesso em:</p>

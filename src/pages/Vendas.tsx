@@ -27,6 +27,7 @@ import DanfeModal from '@/components/DanfeModal';
 import DanfeNfceModal from '@/components/DanfeNfceModal';
 import EtiquetaTransporteModal, { EtiquetaTransporteProps } from '@/components/EtiquetaTransporteModal';
 import CepInput from '@/components/CepInput';
+import { parseEnderecoCompleto } from '@/services/cepService';
 
 interface VendaDB {
   id: string;
@@ -132,6 +133,7 @@ export default function Vendas() {
   const { data: itensParaEmitir } = useItensVenda(vendaParaEmitir?.id ?? null);
   const [danfeAtivo, setDanfeAtivo] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
   const [emitindo, setEmitindo] = useState(false);
+  const [observacaoNota, setObservacaoNota] = useState('');
   const [docParaCancelar, setDocParaCancelar] = useState<{ venda: VendaDB; nfeRecord?: NFeResultado | null } | null>(null);
   const [justificativaCancelamento, setJustificativaCancelamento] = useState('');
   const [cancelando, setCancelando] = useState(false);
@@ -181,6 +183,7 @@ export default function Vendas() {
   const handleAbrirEmissao = async (venda: VendaDB, tipoPref: TipoDocumentoFiscal = 'nfce') => {
     setVendaParaEmitir(venda);
     setTipoDocumentoEmissao(tipoPref);
+    setObservacaoNota('');
 
     // Carrega dados do cliente se cadastrado por ID ou busca por nome
     let cliData: any = null;
@@ -193,14 +196,16 @@ export default function Vendas() {
     }
 
     if (cliData) {
+      const parsedEnd = parseEnderecoCompleto(cliData.endereco);
+      const ruaNum = [cliData.rua || parsedEnd.rua, cliData.numero || parsedEnd.numero].filter(Boolean).join(', ');
       setDestinatarioForm({
         nome: cliData.nome || venda.cliente_nome,
         cpfCnpj: cliData.cpf_cnpj || '',
-        endereco: cliData.endereco || 'Logradouro principal',
-        bairro: 'Centro',
-        cidade: config?.['empresa_cidade'] || 'Campo Grande',
-        uf: config?.['empresa_uf'] || 'MS',
-        cep: '79000-000',
+        endereco: ruaNum || cliData.endereco || 'Logradouro principal',
+        bairro: cliData.bairro || parsedEnd.bairro || 'Centro',
+        cidade: cliData.cidade || parsedEnd.cidade || config?.['empresa_cidade'] || 'Campo Grande',
+        uf: (cliData.uf || parsedEnd.uf || config?.['empresa_uf'] || 'MS').toUpperCase(),
+        cep: cliData.cep || parsedEnd.cep || config?.['empresa_cep'] || '79000-000',
         telefone: cliData.telefone || '',
       });
       return;
@@ -213,7 +218,7 @@ export default function Vendas() {
       bairro: 'Centro',
       cidade: config?.['empresa_cidade'] || 'Campo Grande',
       uf: config?.['empresa_uf'] || 'MS',
-      cep: '79000-000',
+      cep: config?.['empresa_cep'] || '79000-000',
       telefone: '',
     });
   };
@@ -268,6 +273,7 @@ export default function Vendas() {
         freteValor: freteVal,
         totalProdutos: totalItens,
         totalVenda: Number(vendaParaEmitir.total),
+        informacoesAdicionais: observacaoNota.trim() || undefined,
         cscId: ambiente === 'homologacao'
           ? (config?.['nfce_id_csc_homologacao'] || config?.['nfce_id_csc'] || '000001')
           : (config?.['nfce_id_csc'] || '000001'),
@@ -400,11 +406,14 @@ export default function Vendas() {
     const [{ data: itens }, clienteRes] = await Promise.all([
       supabase.from('itens_venda').select('produto_codigo, produto_nome, quantidade').eq('venda_id', venda.id),
       venda.cliente_id
-        ? supabase.from('clientes').select('nome, cpf_cnpj, endereco, telefone').eq('id', venda.cliente_id).maybeSingle()
+        ? (supabase as any).from('clientes').select('nome, cpf_cnpj, endereco, rua, numero, bairro, cidade, uf, cep, telefone').eq('id', venda.cliente_id).maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
 
     const cli = (clienteRes as any)?.data;
+    const cliParsed = cli ? parseEnderecoCompleto(cli.endereco) : null;
+    const cliRuaNum = cli ? [cli.rua || cliParsed?.rua, cli.numero || cliParsed?.numero].filter(Boolean).join(', ') : '';
+    const cliEnd = [cliRuaNum, cli?.bairro || cliParsed?.bairro].filter(Boolean).join(' - ') || cli?.endereco || '';
     const isMod55 = (nfeRecord?.tipo || venda.tipo_documento_fiscal) === 'nfe';
     const numDoc = String(nfeRecord?.numero || venda.nfe_numero || '') || undefined;
     setEtiquetaAtiva({
@@ -432,9 +441,10 @@ export default function Vendas() {
       destinatario: {
         nome: cli?.nome || venda.cliente_nome || 'Consumidor Final',
         cpfCnpj: cli?.cpf_cnpj || '',
-        endereco: cli?.endereco || '',
-        cidade: config?.['empresa_cidade'] || 'Campo Grande',
-        uf: config?.['empresa_uf'] || 'MS',
+        endereco: cliEnd,
+        cidade: cli?.cidade || cliParsed?.cidade || config?.['empresa_cidade'] || 'Campo Grande',
+        uf: (cli?.uf || cliParsed?.uf || config?.['empresa_uf'] || 'MS').toUpperCase(),
+        cep: cli?.cep || cliParsed?.cep || '',
         telefone: cli?.telefone || '',
       },
       itens: (itens ?? []).map((it: any) => ({
@@ -449,6 +459,16 @@ export default function Vendas() {
   const handleAbrirDanfeExistente = (venda: VendaDB, nfeRecord?: NFeResultado | null) => {
     const isNfce = (nfeRecord?.tipo || venda.tipo_documento_fiscal) === 'nfce';
     const freteVal = Number(venda.frete_valor) || 0;
+    const xmlStr = nfeRecord?.xml || venda.nfe_xml || '';
+    const infCplMatch = xmlStr.match(/<infCpl>([\s\S]*?)<\/infCpl>/i);
+    const informacoesAdicionais = infCplMatch
+      ? infCplMatch[1]
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, '&')
+          .trim()
+      : undefined;
 
     const nfeData: NFeVendaData = {
       vendaId: venda.id,
@@ -466,6 +486,7 @@ export default function Vendas() {
       freteValor: freteVal,
       totalProdutos: Number(venda.total) - freteVal,
       totalVenda: Number(venda.total),
+      informacoesAdicionais,
       emitente: {
         cnpj: config?.['empresa_cnpj'] || '00.000.000/0000-00',
         razaoSocial: config?.['empresa_nome'] || 'G Autopeças & Acessórios',
@@ -1184,6 +1205,29 @@ export default function Vendas() {
                     </>
                   )}
                 </div>
+              </div>
+
+              {/* Observações da Nota (Informações Adicionais / infCpl) */}
+              <div className="space-y-1.5 border-t pt-4">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Observações da Nota (Opcional)
+                  </label>
+                  <span className="text-[10px] font-mono text-muted-foreground">
+                    {observacaoNota.length}/500
+                  </span>
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={observacaoNota}
+                  onChange={e => setObservacaoNota(e.target.value)}
+                  placeholder="Ex: Placa ABC-1234, KM 85.000, garantia de 90 dias, pedido nº..."
+                  className="w-full rounded-lg border bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-primary/30"
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  Será enviado no campo oficial de Informações Adicionais (&lt;infCpl&gt;) da SEFAZ e impresso no DANFE / Cupom.
+                </p>
               </div>
 
               {/* Itens e Totais */}

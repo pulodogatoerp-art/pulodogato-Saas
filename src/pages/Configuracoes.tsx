@@ -19,6 +19,8 @@ const CONFIG_KEYS = [
   'empresa_cnpj',
   'empresa_ie',
   'empresa_endereco',
+  'empresa_numero',
+  'empresa_bairro',
   'empresa_cidade',
   'empresa_uf',
   'empresa_cep',
@@ -255,35 +257,39 @@ export default function Configuracoes() {
           {renderField("Inscrição Estadual (IE)", "empresa_ie", "Ex: 280000000 ou ISENTO")}
           {renderField("Telefone", "empresa_telefone", "(00) 00000-0000")}
           {renderField("E-mail", "empresa_email", "contato@empresa.com")}
-          <div className="sm:col-span-2">
-            {renderField("Endereço (Logradouro, Nº e Bairro)", "empresa_endereco", "Ex: Av. Afonso Pena, 1234, Centro")}
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+              CEP (Busca Automática)
+            </label>
+            <CepInput
+              name="empresa_cep"
+              value={form['empresa_cep'] ?? ''}
+              onChange={cep => update('empresa_cep', cep)}
+              disabled={!isAdmin}
+              onEnderecoEncontrado={end => {
+                setForm(prev => ({
+                  ...prev,
+                  empresa_cep: end.cep,
+                  empresa_endereco: end.logradouro || prev['empresa_endereco'] || '',
+                  empresa_bairro: end.bairro || prev['empresa_bairro'] || '',
+                  empresa_cidade: end.cidade || prev['empresa_cidade'] || '',
+                  empresa_uf: end.uf || prev['empresa_uf'] || '',
+                }));
+                setDirty(true);
+              }}
+            />
           </div>
-          {renderField("Cidade / Município", "empresa_cidade", "Ex: Campo Grande")}
-          <div className="grid grid-cols-2 gap-2">
-            {renderField("UF", "empresa_uf", "MS")}
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
-                CEP
-              </label>
-              <CepInput
-                name="empresa_cep"
-                value={form['empresa_cep'] ?? ''}
-                onChange={cep => update('empresa_cep', cep)}
-                disabled={!isAdmin}
-                onEnderecoEncontrado={end => {
-                  const endMontado = [end.logradouro, end.bairro].filter(Boolean).join(', ');
-                  setForm(prev => ({
-                    ...prev,
-                    empresa_cep: end.cep,
-                    empresa_endereco: endMontado || prev['empresa_endereco'] || '',
-                    empresa_cidade: end.cidade || prev['empresa_cidade'] || '',
-                    empresa_uf: end.uf || prev['empresa_uf'] || '',
-                  }));
-                  setDirty(true);
-                }}
-              />
+          {renderField("UF", "empresa_uf", "MS")}
+          <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-6 gap-4">
+            <div className="sm:col-span-4">
+              {renderField("Rua / Logradouro", "empresa_endereco", "Ex: Av. Afonso Pena")}
+            </div>
+            <div className="sm:col-span-2">
+              {renderField("Número (Nº)", "empresa_numero", "Ex: 1234")}
             </div>
           </div>
+          {renderField("Bairro", "empresa_bairro", "Ex: Centro")}
+          {renderField("Cidade / Município", "empresa_cidade", "Ex: Campo Grande")}
         </div>
       </div>
 

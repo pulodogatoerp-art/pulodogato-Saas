@@ -13,6 +13,12 @@ interface Cliente {
   cpf_cnpj: string;
   telefone: string;
   email: string;
+  cep?: string;
+  rua?: string;
+  numero?: string;
+  bairro?: string;
+  cidade?: string;
+  uf?: string;
   endereco: string;
   observacoes: string;
   whatsapp: string;
@@ -60,15 +66,27 @@ export default function Clientes() {
 
   const filtered = clientes.filter(c => {
     const q = search.toLowerCase();
-    return !q || c.nome.toLowerCase().includes(q) || c.cpf_cnpj.includes(q) || c.telefone.includes(q);
+    return (
+      !q ||
+      c.nome.toLowerCase().includes(q) ||
+      (c.cpf_cnpj || '').includes(q) ||
+      (c.telefone || '').includes(q) ||
+      (c.email || '').toLowerCase().includes(q) ||
+      (c.rua || '').toLowerCase().includes(q) ||
+      (c.bairro || '').toLowerCase().includes(q) ||
+      (c.cidade || '').toLowerCase().includes(q) ||
+      (c.endereco || '').toLowerCase().includes(q)
+    );
   });
   const hasSearch = search.trim().length > 0;
   const exportRows = hasSearch ? filtered : clientes;
 
   const buildExport = () => {
-    const headers = ['Nome', 'CPF/CNPJ', 'Telefone', 'WhatsApp', 'E-mail', 'Endereço', 'Observações', 'Cadastro'];
+    const headers = ['Nome', 'CPF/CNPJ', 'Telefone', 'WhatsApp', 'E-mail', 'Rua', 'Número', 'Bairro', 'Cidade', 'UF', 'CEP', 'Endereço Completo', 'Observações', 'Cadastro'];
     const rows = exportRows.map(c => [
-      c.nome, c.cpf_cnpj, c.telefone, c.whatsapp, c.email, c.endereco, c.observacoes,
+      c.nome, c.cpf_cnpj, c.telefone, c.whatsapp, c.email,
+      c.rua || '', c.numero || '', c.bairro || '', c.cidade || '', c.uf || '', c.cep || '',
+      c.endereco, c.observacoes,
       c.created_at ? new Date(c.created_at).toLocaleDateString('pt-BR') : '',
     ]);
     return { headers, rows };
@@ -130,7 +148,7 @@ export default function Clientes() {
         <input
           value={search}
           onChange={e => setSearch(e.target.value)}
-          placeholder="Pesquise por nome, CPF/CNPJ, telefone ou e-mail..."
+          placeholder="Pesquise por nome, CPF/CNPJ, telefone, rua, bairro ou cidade..."
           className="w-full rounded-xl border bg-background pl-10 pr-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
         />
       </div>

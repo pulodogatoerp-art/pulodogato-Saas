@@ -8,6 +8,15 @@ export interface EnderecoPorCep {
   ibge: string;
 }
 
+export interface EnderecoEstruturado {
+  cep: string;
+  rua: string;
+  numero: string;
+  bairro: string;
+  cidade: string;
+  uf: string;
+}
+
 const cacheCep = new Map<string, EnderecoPorCep>();
 
 export function limparCep(valor?: string | null): string {
@@ -20,13 +29,81 @@ export function formatarCep(valor?: string | null): string {
   return `${digits.slice(0, 5)}-${digits.slice(5)}`;
 }
 
-export function formatarEnderecoCompleto(end: EnderecoPorCep, numero?: string | null): string {
-  const num = String(numero || '').trim();
-  const logradouro = [end.logradouro, num].filter(Boolean).join(', ');
-  const linhaBairro = [logradouro, end.bairro].filter(Boolean).join(' - ');
-  const cidadeUf = [end.cidade, end.uf].filter(Boolean).join(' - ');
-  const cepFmt = end.cep ? `CEP ${formatarCep(end.cep)}` : '';
+export function montarEnderecoCompleto(end: Partial<EnderecoEstruturado>): string {
+  const rua = String(end.rua || '').trim();
+  const numero = String(end.numero || '').trim();
+  const bairro = String(end.bairro || '').trim();
+  const cidade = String(end.cidade || '').trim();
+  const uf = String(end.uf || '').trim().toUpperCase();
+  const cepLimpo = limparCep(end.cep);
+
+  const logradouro = [rua, numero].filter(Boolean).join(', ');
+  const linhaBairro = [logradouro, bairro].filter(Boolean).join(' - ');
+  const cidadeUf = [cidade, uf].filter(Boolean).join(' - ');
+  const cepFmt = cepLimpo.length === 8 ? `CEP ${formatarCep(cepLimpo)}` : (String(end.cep || '').trim() ? `CEP ${String(end.cep || '').trim()}` : '');
   return [linhaBairro, cidadeUf, cepFmt].filter(Boolean).join(', ');
+}
+
+export function parseEnderecoCompleto(endereco?: string | null): EnderecoEstruturado {
+  const vazio: EnderecoEstruturado = { cep: '', rua: '', numero: '', bairro: '', cidade: '', uf: '' };
+  let texto = String(endereco || '').trim();
+  if (!texto) return vazio;
+
+  let cep = '';
+  let cidade = '';
+  let uf = '';
+  let bairro = '';
+  let rua = '';
+  let numero = '';
+
+  const cepMatch = texto.match(/,?\s*CEP\s*:?\s*(\d{5}-?\d{3})\s*$/i);
+  if (cepMatch) {
+    cep = formatarCep(cepMatch[1]);
+    texto = texto.slice(0, cepMatch.index).trim().replace(/,+\s*$/, '');
+  }
+
+  const cidadeUfMatch = texto.match(/,\s*([^,]+?)\s*(?:-|\/)\s*([A-Za-z]{2})\s*$/);
+  if (cidadeUfMatch) {
+    cidade = cidadeUfMatch[1].trim();
+    uf = cidadeUfMatch[2].toUpperCase();
+    texto = texto.slice(0, cidadeUfMatch.index).trim().replace(/,+\s*$/, '');
+  } else {
+    const soCidadeUf = texto.match(/^([^,-/]+?)\s*(?:-|\/)\s*([A-Za-z]{2})$/);
+    if (soCidadeUf) {
+      cidade = soCidadeUf[1].trim();
+      uf = soCidadeUf[2].toUpperCase();
+      texto = '';
+    }
+  }
+
+  if (texto.includes(' - ')) {
+    const partes = texto.split(' - ');
+    bairro = (partes.pop() || '').trim();
+    texto = partes.join(' - ').trim();
+  }
+
+  if (texto) {
+    const numMatch = texto.match(/^(.*?),\s*(?:n[º°o.]?\s*)?(\d+[A-Za-z0-9/-]*|S\/N)\s*$/i);
+    if (numMatch) {
+      rua = numMatch[1].trim();
+      numero = numMatch[2].trim();
+    } else {
+      rua = texto.trim();
+    }
+  }
+
+  return { cep, rua, numero, bairro, cidade, uf };
+}
+
+export function formatarEnderecoCompleto(end: EnderecoPorCep, numero?: string | null): string {
+  return montarEnderecoCompleto({
+    rua: end.logradouro,
+    numero: numero || '',
+    bairro: end.bairro,
+    cidade: end.cidade,
+    uf: end.uf,
+    cep: end.cep,
+  });
 }
 
 export function limparCacheCep(): void {

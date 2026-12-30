@@ -3,7 +3,11 @@ import { X, Loader2, Minus, Maximize2, User, UserPlus } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import CepInput from '@/components/CepInput';
-import { formatarEnderecoCompleto, type EnderecoPorCep } from '@/services/cepService';
+import {
+  montarEnderecoCompleto,
+  parseEnderecoCompleto,
+  type EnderecoPorCep,
+} from '@/services/cepService';
 
 export interface ClienteData {
   id?: string;
@@ -11,6 +15,12 @@ export interface ClienteData {
   cpf_cnpj?: string;
   telefone?: string;
   email?: string;
+  cep?: string;
+  rua?: string;
+  numero?: string;
+  bairro?: string;
+  cidade?: string;
+  uf?: string;
   endereco?: string;
   observacoes?: string;
   whatsapp?: string;
@@ -29,6 +39,48 @@ export interface ClienteModalProps {
 
 const DRAFT_KEY = 'mgn_draft_cliente';
 
+const EMPTY_FORM = {
+  nome: '',
+  cpf_cnpj: '',
+  telefone: '',
+  whatsapp: '',
+  email: '',
+  cep: '',
+  rua: '',
+  numero: '',
+  bairro: '',
+  cidade: '',
+  uf: '',
+  observacoes: '',
+};
+
+function normalizarClienteParaForm(cliente: ClienteData) {
+  const temSeparado = Boolean(
+    cliente.cep?.trim() ||
+    cliente.rua?.trim() ||
+    cliente.numero?.trim() ||
+    cliente.bairro?.trim() ||
+    cliente.cidade?.trim() ||
+    cliente.uf?.trim(),
+  );
+  const parsed = temSeparado ? null : parseEnderecoCompleto(cliente.endereco);
+
+  return {
+    nome: cliente.nome ?? '',
+    cpf_cnpj: cliente.cpf_cnpj ?? '',
+    telefone: cliente.telefone ?? '',
+    whatsapp: cliente.whatsapp ?? '',
+    email: cliente.email ?? '',
+    cep: cliente.cep || parsed?.cep || '',
+    rua: cliente.rua || parsed?.rua || '',
+    numero: cliente.numero || parsed?.numero || '',
+    bairro: cliente.bairro || parsed?.bairro || '',
+    cidade: cliente.cidade || parsed?.cidade || '',
+    uf: (cliente.uf || parsed?.uf || '').toUpperCase(),
+    observacoes: cliente.observacoes ?? '',
+  };
+}
+
 export default function ClienteModal({
   cliente,
   isOpen = true,
@@ -41,61 +93,39 @@ export default function ClienteModal({
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
 
-  // Carrega rascunho se for novo cliente
   const getInitialForm = () => {
     if (cliente) {
-      return {
-        nome: cliente.nome ?? '',
-        cpf_cnpj: cliente.cpf_cnpj ?? '',
-        telefone: cliente.telefone ?? '',
-        whatsapp: cliente.whatsapp ?? '',
-        email: cliente.email ?? '',
-        endereco: cliente.endereco ?? '',
-        observacoes: cliente.observacoes ?? '',
-      };
+      return normalizarClienteParaForm(cliente);
     }
     try {
       const saved = localStorage.getItem(DRAFT_KEY);
       if (saved) {
-        return JSON.parse(saved);
+        const parsedDraft = JSON.parse(saved);
+        if (!parsedDraft.rua && parsedDraft.endereco) {
+          const endParsed = parseEnderecoCompleto(parsedDraft.endereco);
+          return { ...EMPTY_FORM, ...parsedDraft, ...endParsed };
+        }
+        return { ...EMPTY_FORM, ...parsedDraft };
       }
     } catch {
       // fallback
     }
-    return {
-      nome: '',
-      cpf_cnpj: '',
-      telefone: '',
-      whatsapp: '',
-      email: '',
-      endereco: '',
-      observacoes: '',
-    };
+    return { ...EMPTY_FORM };
   };
 
   const [form, setForm] = useState(getInitialForm);
-  const [cepAux, setCepAux] = useState('');
-  const [numeroAux, setNumeroAux] = useState('');
-  const [ultimoEndCep, setUltimoEndCep] = useState<EnderecoPorCep | null>(null);
 
-  // Atualiza form se a prop cliente mudar
   useEffect(() => {
     if (cliente) {
-      setForm({
-        nome: cliente.nome ?? '',
-        cpf_cnpj: cliente.cpf_cnpj ?? '',
-        telefone: cliente.telefone ?? '',
-        whatsapp: cliente.whatsapp ?? '',
-        email: cliente.email ?? '',
-        endereco: cliente.endereco ?? '',
-        observacoes: cliente.observacoes ?? '',
-      });
+      setForm(normalizarClienteParaForm(cliente));
     }
   }, [cliente]);
 
-  // Salva rascunho automaticamente enquanto digita (apenas se for novo cliente)
   useEffect(() => {
-    if (!cliente && (form.nome || form.cpf_cnpj || form.telefone || form.email || form.endereco)) {
+    if (
+      !cliente &&
+      (form.nome || form.cpf_cnpj || form.telefone || form.email || form.cep || form.rua || form.bairro || form.cidade)
+    ) {
       try {
         localStorage.setItem(DRAFT_KEY, JSON.stringify(form));
       } catch {
@@ -113,32 +143,26 @@ export default function ClienteModal({
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    setForm((f: any) => ({ ...f, [e.target.name]: e.target.value }));
+    const { name, value } = e.target;
+    setForm((f: any) => ({
+      ...f,
+      [name]: name === 'uf' ? value.toUpperCase().slice(0, 2) : value,
+    }));
   };
 
   const handleClose = () => {
-    if (!cliente && (form.nome || form.telefone)) {
-      // Mantém rascunho mas fecha
-    }
     onClose();
   };
 
   const handleEnderecoCep = (end: EnderecoPorCep) => {
-    setUltimoEndCep(end);
     setForm((f: any) => ({
       ...f,
-      endereco: formatarEnderecoCompleto(end, numeroAux),
+      cep: end.cep || f.cep,
+      rua: end.logradouro || f.rua,
+      bairro: end.bairro || f.bairro,
+      cidade: end.cidade || f.cidade,
+      uf: (end.uf || f.uf || '').toUpperCase().slice(0, 2),
     }));
-  };
-
-  const handleNumeroAuxChange = (novoNumero: string) => {
-    setNumeroAux(novoNumero);
-    if (ultimoEndCep) {
-      setForm((f: any) => ({
-        ...f,
-        endereco: formatarEnderecoCompleto(ultimoEndCep, novoNumero),
-      }));
-    }
   };
 
   const handleSubmit = async () => {
@@ -148,15 +172,31 @@ export default function ClienteModal({
     }
     setSaving(true);
     try {
+      const enderecoCompleto = montarEnderecoCompleto({
+        cep: form.cep,
+        rua: form.rua,
+        numero: form.numero,
+        bairro: form.bairro,
+        cidade: form.cidade,
+        uf: form.uf,
+      });
+
       const payload = {
-        nome: form.nome,
-        cpf_cnpj: form.cpf_cnpj,
-        telefone: form.telefone,
-        whatsapp: form.whatsapp,
-        email: form.email,
-        endereco: form.endereco,
-        observacoes: form.observacoes,
+        nome: form.nome.trim(),
+        cpf_cnpj: form.cpf_cnpj.trim(),
+        telefone: form.telefone.trim(),
+        whatsapp: form.whatsapp.trim(),
+        email: form.email.trim(),
+        cep: form.cep.trim(),
+        rua: form.rua.trim(),
+        numero: form.numero.trim(),
+        bairro: form.bairro.trim(),
+        cidade: form.cidade.trim(),
+        uf: form.uf.trim().toUpperCase(),
+        endereco: enderecoCompleto,
+        observacoes: form.observacoes.trim(),
       };
+
       let savedData: any = null;
       if (cliente?.id) {
         const { data, error } = await (supabase as any)
@@ -188,19 +228,11 @@ export default function ClienteModal({
     }
   };
 
-  const fields = [
-    { label: 'Nome completo', name: 'nome', col: 2, required: true },
-    { label: 'CPF / CNPJ', name: 'cpf_cnpj', col: 1 },
-    { label: 'Telefone', name: 'telefone', col: 1 },
-    { label: 'WhatsApp', name: 'whatsapp', col: 1 },
-    { label: 'E-mail', name: 'email', col: 1, type: 'email' },
-    { label: 'Endereço', name: 'endereco', col: 2 },
-    { label: 'Observações', name: 'observacoes', col: 2, textarea: true },
-  ];
-
   if (!isOpen) return null;
 
-  // Visualização Minimizada (Dock flutuante)
+  const inputClass =
+    'w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all';
+
   if (isMinimized) {
     return (
       <div
@@ -283,61 +315,144 @@ export default function ClienteModal({
         </div>
 
         {/* Formulário */}
-        <div className="px-6 py-5 grid grid-cols-2 gap-4 overflow-y-auto">
-          {fields.map(({ label, name, col, required, type, textarea }) => (
-            <React.Fragment key={name}>
-              {name === 'endereco' && (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
-                      CEP (Busca Automática)
-                    </label>
-                    <CepInput
-                      name="cep"
-                      value={cepAux}
-                      onChange={setCepAux}
-                      onEnderecoEncontrado={handleEnderecoCep}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
-                      Número (Nº)
-                    </label>
-                    <input
-                      name="numero_cep"
-                      type="text"
-                      value={numeroAux}
-                      onChange={e => handleNumeroAuxChange(e.target.value)}
-                      placeholder="Ex: 123 ou S/N"
-                      className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
-                    />
-                  </div>
-                </>
-              )}
-              <div className={col === 2 ? 'col-span-2' : ''}>
-                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
-                  {label} {required && <span className="text-destructive">*</span>}
-                </label>
-                {textarea ? (
-                  <textarea
-                    name={name}
-                    value={(form as any)[name]}
-                    onChange={handleChange}
-                    rows={2}
-                    className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all resize-none"
-                  />
-                ) : (
-                  <input
-                    name={name}
-                    type={type ?? 'text'}
-                    value={(form as any)[name]}
-                    onChange={handleChange}
-                    className="w-full rounded-lg border px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
-                  />
-                )}
-              </div>
-            </React.Fragment>
-          ))}
+        <div className="px-6 py-5 grid grid-cols-2 gap-3.5 overflow-y-auto">
+          <div className="col-span-2">
+            <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+              Nome completo <span className="text-destructive">*</span>
+            </label>
+            <input name="nome" type="text" value={form.nome} onChange={handleChange} className={inputClass} />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+              CPF / CNPJ
+            </label>
+            <input name="cpf_cnpj" type="text" value={form.cpf_cnpj} onChange={handleChange} className={inputClass} />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+              Telefone
+            </label>
+            <input name="telefone" type="text" value={form.telefone} onChange={handleChange} className={inputClass} />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+              WhatsApp
+            </label>
+            <input name="whatsapp" type="text" value={form.whatsapp} onChange={handleChange} className={inputClass} />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+              E-mail
+            </label>
+            <input name="email" type="email" value={form.email} onChange={handleChange} className={inputClass} />
+          </div>
+
+          {/* Bloco de endereço separado */}
+          <div className="col-span-2 pt-2 border-t grid grid-cols-6 gap-3">
+            <p className="col-span-6 text-[11px] font-bold uppercase tracking-wider text-primary">
+              Endereço
+            </p>
+
+            <div className="col-span-4">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                CEP (Busca Automática)
+              </label>
+              <CepInput
+                name="cep"
+                value={form.cep}
+                onChange={(cep) => setForm((f: any) => ({ ...f, cep }))}
+                onEnderecoEncontrado={handleEnderecoCep}
+              />
+            </div>
+
+            <div className="col-span-2">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                UF
+              </label>
+              <input
+                name="uf"
+                type="text"
+                maxLength={2}
+                value={form.uf}
+                onChange={handleChange}
+                placeholder="MS"
+                className={`${inputClass} uppercase text-center font-mono`}
+              />
+            </div>
+
+            <div className="col-span-4">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                Rua / Logradouro
+              </label>
+              <input
+                name="rua"
+                type="text"
+                value={form.rua}
+                onChange={handleChange}
+                placeholder="Ex: Avenida Afonso Pena"
+                className={inputClass}
+              />
+            </div>
+
+            <div className="col-span-2">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                Número (Nº)
+              </label>
+              <input
+                name="numero"
+                type="text"
+                value={form.numero}
+                onChange={handleChange}
+                placeholder="Ex: 123 / S/N"
+                className={inputClass}
+              />
+            </div>
+
+            <div className="col-span-3">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                Bairro
+              </label>
+              <input
+                name="bairro"
+                type="text"
+                value={form.bairro}
+                onChange={handleChange}
+                placeholder="Ex: Centro"
+                className={inputClass}
+              />
+            </div>
+
+            <div className="col-span-3">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                Cidade
+              </label>
+              <input
+                name="cidade"
+                type="text"
+                value={form.cidade}
+                onChange={handleChange}
+                placeholder="Ex: Campo Grande"
+                className={inputClass}
+              />
+            </div>
+          </div>
+
+          <div className="col-span-2">
+            <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+              Observações
+            </label>
+            <textarea
+              name="observacoes"
+              value={form.observacoes}
+              onChange={handleChange}
+              rows={2}
+              className={`${inputClass} resize-none`}
+            />
+          </div>
         </div>
 
         {/* Footer */}
