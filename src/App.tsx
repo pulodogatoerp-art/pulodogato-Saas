@@ -46,7 +46,7 @@ function PageLoader({ fullScreen = false }: { fullScreen?: boolean }) {
   );
 }
 
-function AdminRoute({ children }: { children: ReactNode }) {
+export function AdminRoute({ children }: { children: ReactNode }) {
   const { role } = useAuth();
   return role === "admin" ? <>{children}</> : <Navigate to="/" replace />;
 }
@@ -90,7 +90,7 @@ function AppRoutes() {
           <Route path="/historico-nfe" element={<ImportarNFe defaultTab="historico" />} />
           <Route path="/usuarios" element={<AdminRoute><GestaoUsuarios /></AdminRoute>} />
           <Route path="/configuracoes" element={<Configuracoes />} />
-          <Route path="/configuracao-fiscal" element={<ConfiguracaoFiscal />} />
+          <Route path="/configuracao-fiscal" element={<AdminRoute><ConfiguracaoFiscal /></AdminRoute>} />
           <Route path="/integracao-api" element={<AdminRoute><ApiIntegracao /></AdminRoute>} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
