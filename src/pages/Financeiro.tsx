@@ -10,6 +10,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { resumirFaturamentoPorFormaPagamento } from '@/lib/dashboard-vendas-utils';
 import BoletoClienteModal from '@/components/BoletoClienteModal';
 import DespesasCompraFields, {
   createEmptyDespesasCompraDraft,
@@ -610,6 +611,10 @@ export default function Financeiro() {
   const vendedores = Array.from(vendedorMap.values()).sort((a, b) => b.totalFaturamento - a.totalFaturamento);
   const totalComissoes = vendedores.reduce((s, v) => s + v.comissao, 0);
   const faturamentoLiquido = Math.max(0, totalFaturamento - totalTaxasEstimadas);
+  const faturamentoPorForma = useMemo(
+    () => resumirFaturamentoPorFormaPagamento(vendas),
+    [vendas],
+  );
 
   const inputClass =
     'w-full rounded-lg border bg-background px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary';
@@ -1930,6 +1935,43 @@ export default function Financeiro() {
           {/* ABA 4: VENDAS & COMISSÕES */}
           {aba === 'comissoes' && (
             <div className="space-y-4">
+              {/* Resumo do Faturamento por Forma de Pagamento */}
+              <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
+                <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b">
+                  <div className="flex items-center gap-2">
+                    <CreditCard size={16} className="text-primary" />
+                    <h2 className="font-semibold text-sm">Faturamento por Forma de Pagamento</h2>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    Total: <strong className="text-foreground">{fmt(totalFaturamento)}</strong>
+                  </span>
+                </div>
+                <div className="p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+                  {faturamentoPorForma.map((item) => (
+                    <div key={item.key} className="rounded-xl border bg-muted/20 p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                          {item.label}
+                        </span>
+                        <span className="text-[10px] font-semibold text-primary">
+                          {item.percentual.toFixed(0)}%
+                        </span>
+                      </div>
+                      <p className="text-sm font-bold text-foreground truncate">{fmt(item.total)}</p>
+                      <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-primary transition-all"
+                          style={{ width: `${Math.min(100, item.percentual)}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-muted-foreground">
+                        {item.qtd} {item.qtd === 1 ? 'venda' : 'vendas'}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               {!vendedores.length ? (
                 <div className="rounded-xl border bg-card shadow-sm py-16 text-center">
                   <Award size={40} className="mx-auto mb-3 text-muted-foreground/30" />

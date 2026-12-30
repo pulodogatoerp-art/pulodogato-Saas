@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
+  classificarFormaPagamento,
   contarContasVencendo,
   filtrarVendasLista,
+  resumirFaturamentoPorFormaPagamento,
   resumirVendasDashboard,
   type VendaResumoItem,
 } from '@/lib/dashboard-vendas-utils';
@@ -143,5 +145,39 @@ describe('dashboard-vendas-utils', () => {
     );
     expect(canceladas.qtd).toBe(1);
     expect(canceladas.lista[0].id).toBe('v3');
+  });
+
+  it('classifica e resume faturamento por Pix, Débito, Link, Boleto e Dinheiro', () => {
+    expect(classificarFormaPagamento('MercadoPago - Pix')).toBe('pix');
+    expect(classificarFormaPagamento('Cartão de Débito')).toBe('debito');
+    expect(classificarFormaPagamento('Link de Pagamento')).toBe('link');
+    expect(classificarFormaPagamento('Boleto')).toBe('boleto');
+    expect(classificarFormaPagamento('Dinheiro')).toBe('dinheiro');
+    expect(classificarFormaPagamento('Cartão de Crédito')).toBe('credito');
+
+    const vendasPagamentos: VendaResumoItem[] = [
+      { id: '1', numero: 'V1', cliente_nome: 'A', total: 200, forma_pagamento: 'Pix', created_at: agoraFixo.toISOString() },
+      { id: '2', numero: 'V2', cliente_nome: 'B', total: 100, forma_pagamento: 'Cartão de Débito', created_at: agoraFixo.toISOString() },
+      { id: '3', numero: 'V3', cliente_nome: 'C', total: 300, forma_pagamento: 'Link de Pagamento', created_at: agoraFixo.toISOString() },
+      { id: '4', numero: 'V4', cliente_nome: 'D', total: 250, forma_pagamento: 'Boleto', created_at: agoraFixo.toISOString() },
+      { id: '5', numero: 'V5', cliente_nome: 'E', total: 150, forma_pagamento: 'Dinheiro', created_at: agoraFixo.toISOString() },
+    ];
+
+    const resumo = resumirFaturamentoPorFormaPagamento(vendasPagamentos);
+    expect(resumo.map((i) => i.key)).toEqual(['pix', 'debito', 'link', 'boleto', 'dinheiro']);
+    expect(resumo.find((i) => i.key === 'pix')?.total).toBe(200);
+    expect(resumo.find((i) => i.key === 'debito')?.percentual).toBe(10);
+    expect(resumo.find((i) => i.key === 'link')?.total).toBe(300);
+    expect(resumo.find((i) => i.key === 'boleto')?.total).toBe(250);
+    expect(resumo.find((i) => i.key === 'dinheiro')?.total).toBe(150);
+
+    const filtradoLink = filtrarVendasLista(
+      vendasPagamentos,
+      { busca: '', periodo: 'todos', statusFiscal: 'todos', formaPagamento: 'link' },
+      undefined,
+      agoraFixo,
+    );
+    expect(filtradoLink.qtd).toBe(1);
+    expect(filtradoLink.totalValor).toBe(300);
   });
 });

@@ -13,6 +13,7 @@ import { carregarContasPagar, resumirContasPagar } from '@/services/financeiroSe
 import { getVendaNFeRecord } from '@/services/nfeService';
 import {
   contarContasVencendo,
+  resumirFaturamentoPorFormaPagamento,
   resumirVendasDashboard,
   type VendaResumoItem,
 } from '@/lib/dashboard-vendas-utils';
@@ -139,6 +140,17 @@ export default function Dashboard() {
     () => resumirVendasDashboard(vendas ?? [], new Date(), (id) => getVendaNFeRecord(id)),
     [vendas],
   );
+
+  const faturamentoPorFormaMes = useMemo(() => {
+    const agora = new Date();
+    const mes = agora.getMonth();
+    const ano = agora.getFullYear();
+    const doMes = (vendas ?? []).filter((v) => {
+      const dt = new Date(v.created_at);
+      return !Number.isNaN(dt.getTime()) && dt.getMonth() === mes && dt.getFullYear() === ano;
+    });
+    return resumirFaturamentoPorFormaPagamento(doMes);
+  }, [vendas]);
 
   const resumoContas = useMemo(
     () => resumirContasPagar(contasPagar ?? []),
@@ -382,6 +394,48 @@ export default function Dashboard() {
           compact
           onClick={() => navigate('/importar-nfe')}
         />
+      </div>
+
+      {/* Faturamento do Mês por Forma de Pagamento */}
+      <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b">
+          <div className="flex items-center gap-2">
+            <DollarSign size={16} className="text-primary" />
+            <h2 className="font-semibold text-sm">Faturamento do Mês por Forma de Pagamento</h2>
+          </div>
+          <span className="text-xs text-muted-foreground">Clique para filtrar em Vendas</span>
+        </div>
+        <div className="p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+          {faturamentoPorFormaMes.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => navigate(`/vendas?pagamento=${item.key}`)}
+              className="rounded-xl border bg-background hover:border-primary/40 hover:bg-muted/30 transition-all p-3 text-left space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  {item.label}
+                </span>
+                <span className="text-[10px] font-semibold text-primary">
+                  {item.percentual.toFixed(0)}%
+                </span>
+              </div>
+              <p className={cn('text-sm font-bold text-foreground truncate', !isAdmin && 'blur-sm select-none')}>
+                {isAdmin ? currency(item.total) : 'R$ ••••'}
+              </p>
+              <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-primary transition-all"
+                  style={{ width: `${Math.min(100, item.percentual)}%` }}
+                />
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                {item.qtd} {item.qtd === 1 ? 'venda' : 'vendas'}
+              </p>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Content Grid */}

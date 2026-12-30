@@ -3,10 +3,13 @@ import { ShoppingCart, Loader2, Eye, X, FileText, Printer, Download, CheckCircle
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import {
   filtrarVendasLista,
+  resumirFaturamentoPorFormaPagamento,
+  type CategoriaFormaPagamento,
   type PeriodoFiltroVendas,
   type StatusFiscalFiltroVendas,
 } from '@/lib/dashboard-vendas-utils';
@@ -111,9 +114,17 @@ export default function Vendas() {
   const { data: itensDetail } = useItensVenda(selectedId);
 
   // Filtros do histórico de vendas
+  const [searchParams] = useSearchParams();
+  const pagamentoUrl = searchParams.get('pagamento') || '';
+  const pagamentosValidos: CategoriaFormaPagamento[] = ['pix', 'debito', 'link', 'boleto', 'dinheiro', 'credito', 'outros'];
   const [busca, setBusca] = useState('');
   const [periodoFiltro, setPeriodoFiltro] = useState<PeriodoFiltroVendas>('todos');
   const [statusFiscalFiltro, setStatusFiscalFiltro] = useState<StatusFiscalFiltroVendas>('todos');
+  const [formaPagamentoFiltro, setFormaPagamentoFiltro] = useState<'todas' | CategoriaFormaPagamento>(
+    pagamentosValidos.includes(pagamentoUrl as CategoriaFormaPagamento)
+      ? (pagamentoUrl as CategoriaFormaPagamento)
+      : 'todas',
+  );
 
   // Estados para Emissão e Visualização
   const [vendaParaEmitir, setVendaParaEmitir] = useState<VendaDB | null>(null);
@@ -144,13 +155,27 @@ export default function Vendas() {
     () =>
       filtrarVendasLista(
         vendas ?? [],
-        { busca, periodo: periodoFiltro, statusFiscal: statusFiscalFiltro },
+        {
+          busca,
+          periodo: periodoFiltro,
+          statusFiscal: statusFiscalFiltro,
+          formaPagamento: formaPagamentoFiltro,
+        },
         (id) => getVendaNFeRecord(id),
       ),
-    [vendas, busca, periodoFiltro, statusFiscalFiltro],
+    [vendas, busca, periodoFiltro, statusFiscalFiltro, formaPagamentoFiltro],
   );
 
-  const temFiltroAtivo = busca.trim() !== '' || periodoFiltro !== 'todos' || statusFiscalFiltro !== 'todos';
+  const resumoPagamentosFiltrado = useMemo(
+    () => resumirFaturamentoPorFormaPagamento(vendasFiltradas.lista),
+    [vendasFiltradas.lista],
+  );
+
+  const temFiltroAtivo =
+    busca.trim() !== '' ||
+    periodoFiltro !== 'todos' ||
+    statusFiscalFiltro !== 'todos' ||
+    formaPagamentoFiltro !== 'todas';
 
   // Iniciar fluxo de emissão
   const handleAbrirEmissao = async (venda: VendaDB, tipoPref: TipoDocumentoFiscal = 'nfce') => {
@@ -608,6 +633,7 @@ export default function Vendas() {
                       setBusca('');
                       setPeriodoFiltro('todos');
                       setStatusFiscalFiltro('todos');
+                      setFormaPagamentoFiltro('todas');
                     }}
                     className="px-2 py-1.5 text-xs font-semibold text-primary hover:underline"
                   >
@@ -615,6 +641,58 @@ export default function Vendas() {
                   </button>
                 )}
               </div>
+            </div>
+
+            {/* Filtro e Resumo por Forma de Pagamento */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+                Pagamento:
+              </span>
+              {([
+                { id: 'todas', label: 'Todas' },
+                { id: 'pix', label: 'Pix' },
+                { id: 'debito', label: 'Débito' },
+                { id: 'link', label: 'Link' },
+                { id: 'boleto', label: 'Boleto' },
+                { id: 'dinheiro', label: 'Dinheiro' },
+                { id: 'credito', label: 'Crédito' },
+              ] as const).map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFormaPagamentoFiltro(opt.id)}
+                  className={cn(
+                    'px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors',
+                    formaPagamentoFiltro === opt.id
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-background text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-2">
+              {resumoPagamentosFiltrado.map((fp) => (
+                <button
+                  key={fp.key}
+                  type="button"
+                  onClick={() => setFormaPagamentoFiltro(prev => (prev === fp.key ? 'todas' : fp.key))}
+                  className={cn(
+                    'rounded-lg border px-2.5 py-2 text-left transition-colors',
+                    formaPagamentoFiltro === fp.key
+                      ? 'border-emerald-500 bg-emerald-500/10'
+                      : 'bg-muted/20 hover:bg-muted/40',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[10px] font-semibold uppercase text-muted-foreground">
+                    <span>{fp.label}</span>
+                    <span>{fp.qtd}x</span>
+                  </div>
+                  <p className="text-xs font-bold text-foreground mt-0.5 truncate">{fmt(fp.total)}</p>
+                </button>
+              ))}
             </div>
           </div>
 

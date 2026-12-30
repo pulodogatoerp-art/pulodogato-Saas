@@ -1194,10 +1194,42 @@ export default function Orcamentos() {
                     <p className="font-semibold">{selectedOrc.frete_transportadora} — {fmt(Number(selectedOrc.frete_valor))}</p>
                   </div>
                 )}
-                <div>
-                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                     Forma de Pagamento
                   </label>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                    {[
+                      { label: 'Pix', value: 'Pix' },
+                      { label: 'Débito', value: 'Cartão de Débito' },
+                      { label: 'Link', value: 'Link de Pagamento' },
+                      { label: 'Boleto', value: 'Boleto' },
+                      { label: 'Dinheiro', value: 'Dinheiro' },
+                      { label: 'Crédito', value: 'Cartão de Crédito' },
+                    ].map(opt => {
+                      const ativo = formaPagamento === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setFormaPagamento(opt.value);
+                            setMpPixData(null);
+                            setMpInstallments([]);
+                            setMpCardLink(null);
+                          }}
+                          className={cn(
+                            'px-2 py-2 rounded-lg border text-xs font-semibold transition-all',
+                            ativo
+                              ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                              : 'bg-background text-muted-foreground hover:text-foreground hover:bg-muted/50',
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <select
                     value={formaPagamento}
                     onChange={e => {
@@ -1209,11 +1241,12 @@ export default function Orcamentos() {
                     className="w-full rounded-lg border px-3 py-2.5 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-ring transition-all"
                   >
                     {[
-                      'Dinheiro',
                       'Pix',
-                      'Cartão de Crédito',
                       'Cartão de Débito',
+                      'Link de Pagamento',
                       'Boleto',
+                      'Dinheiro',
+                      'Cartão de Crédito',
                       'Transferência',
                       ...(empresa?.infinitepay_habilitado === 'true' ? ['InfinitePay - Crédito', 'InfinitePay - Débito', 'InfinitePay - Pix'] : []),
                       ...(empresa?.mercadopago_habilitado === 'true' ? ['MercadoPago - Crédito', 'MercadoPago - Débito', 'MercadoPago - Pix', 'MercadoPago - Boleto'] : []),

@@ -1012,6 +1012,26 @@ class TestSefazEmissaoMS(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_build_nfe_forma_pagamento_link_gera_tpag_99_xpag(self):
+        import sefaz_emissao as emi
+
+        creds = self._gerar_creds_teste()
+        payload = self._payload_nfce_base()
+        payload["formaPagamento"] = "Link de Pagamento"
+        doc = emi.build_nfe_assinada(
+            payload,
+            config_map={},
+            private_key=creds["private_key"],
+            cert_der_b64=creds["cert_der_b64"],
+            c_nf="22334455",
+        )
+        xml = doc["nfe_xml"]
+        self.assertIn("<tPag>99</tPag><xPag>Link de Pagamento</xPag>", xml)
+        self.assertEqual(emi._mapear_forma_pagamento("Pix", False), "17")
+        self.assertEqual(emi._mapear_forma_pagamento("Cartão de Débito", False), "04")
+        self.assertEqual(emi._mapear_forma_pagamento("Boleto", False), "15")
+        self.assertEqual(emi._mapear_forma_pagamento("Dinheiro", False), "01")
+
 
 if __name__ == "__main__":
     unittest.main()

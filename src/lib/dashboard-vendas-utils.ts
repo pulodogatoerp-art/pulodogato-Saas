@@ -27,11 +27,93 @@ export interface NfeRecordRef {
 
 export type PeriodoFiltroVendas = 'hoje' | '7d' | 'mes' | 'todos';
 export type StatusFiscalFiltroVendas = 'todos' | 'emitidas' | 'sem_nota' | 'canceladas';
+export type CategoriaFormaPagamento =
+  | 'pix'
+  | 'debito'
+  | 'link'
+  | 'boleto'
+  | 'dinheiro'
+  | 'credito'
+  | 'outros';
+
+export const FORMAS_PAGAMENTO_DESTAQUE: CategoriaFormaPagamento[] = [
+  'pix',
+  'debito',
+  'link',
+  'boleto',
+  'dinheiro',
+];
+
+export const LABELS_FORMA_PAGAMENTO: Record<CategoriaFormaPagamento, string> = {
+  pix: 'Pix',
+  debito: 'Débito',
+  link: 'Link',
+  boleto: 'Boleto',
+  dinheiro: 'Dinheiro',
+  credito: 'Crédito',
+  outros: 'Outros',
+};
+
+export interface ResumoFormaPagamentoItem {
+  key: CategoriaFormaPagamento;
+  label: string;
+  total: number;
+  qtd: number;
+  percentual: number;
+}
 
 export interface FiltrosVendas {
   busca: string;
   periodo: PeriodoFiltroVendas;
   statusFiscal: StatusFiscalFiltroVendas;
+  formaPagamento?: 'todas' | CategoriaFormaPagamento;
+}
+
+export function classificarFormaPagamento(forma?: string | null): CategoriaFormaPagamento {
+  const s = normalizeText(forma);
+  if (s.includes('link')) return 'link';
+  if (s.includes('pix')) return 'pix';
+  if (s.includes('debito')) return 'debito';
+  if (s.includes('boleto')) return 'boleto';
+  if (s.includes('dinheiro')) return 'dinheiro';
+  if (s.includes('credito')) return 'credito';
+  return 'outros';
+}
+
+export function resumirFaturamentoPorFormaPagamento(
+  vendas: VendaResumoItem[],
+): ResumoFormaPagamentoItem[] {
+  const mapa = new Map<CategoriaFormaPagamento, { total: number; qtd: number }>();
+  for (const key of ['pix', 'debito', 'link', 'boleto', 'dinheiro', 'credito', 'outros'] as const) {
+    mapa.set(key, { total: 0, qtd: 0 });
+  }
+
+  let somaGeral = 0;
+  for (const v of vendas) {
+    const val = Number(v.total || 0);
+    const cat = classificarFormaPagamento(v.forma_pagamento);
+    const cur = mapa.get(cat)!;
+    cur.total += val;
+    cur.qtd += 1;
+    somaGeral += val;
+  }
+
+  const keys: CategoriaFormaPagamento[] = [...FORMAS_PAGAMENTO_DESTAQUE];
+  if ((mapa.get('credito')?.qtd ?? 0) > 0) keys.push('credito');
+  if ((mapa.get('outros')?.qtd ?? 0) > 0) keys.push('outros');
+
+  return keys.map((key) => {
+    const cur = mapa.get(key)!;
+    const total = Math.round(cur.total * 100) / 100;
+    const percentual = somaGeral > 0 ? Math.round((total / somaGeral) * 1000) / 10 : 0;
+    return {
+      key,
+      label: LABELS_FORMA_PAGAMENTO[key],
+      total,
+      qtd: cur.qtd,
+      percentual,
+    };
+  });
 }
 
 function toLocalDateKey(date: Date): string {
@@ -168,6 +250,10 @@ export function filtrarVendasLista<T extends VendaResumoItem>(
     if (filtros.statusFiscal === 'emitidas' && !isEmitida) return false;
     if (filtros.statusFiscal === 'canceladas' && !isCancelada) return false;
     if (filtros.statusFiscal === 'sem_nota' && (isEmitida || isCancelada)) return false;
+
+    if (filtros.formaPagamento && filtros.formaPagamento !== 'todas') {
+      if (classificarFormaPagamento(v.forma_pagamento) !== filtros.formaPagamento) return false;
+    }
 
     if (filtros.periodo !== 'todos') {
       const dt = new Date(v.created_at);

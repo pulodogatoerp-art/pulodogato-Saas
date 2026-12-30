@@ -235,6 +235,7 @@ export function mapearFormaPagamentoParaTaxa(formaTexto: string): FormaTaxaPagam
   if (s.includes('boleto')) return 'boleto';
   if (s.includes('pix')) return 'pix';
   if (s.includes('debito')) return 'debito';
+  if (s.includes('link')) return 'credito_1x';
   if (s.includes('credito') || s.includes('cartao')) {
     const matchParc = s.match(/(\d+)\s*x/);
     const parc = matchParc ? Number(matchParc[1]) : 1;

@@ -453,8 +453,29 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
       </transp>
       <pag>
         <detPag>
-          <tPag>${isDevolucao ? '90' : '01'}</tPag>
-          <vPag>${isDevolucao ? '0.00' : dados.totalVenda.toFixed(2)}</vPag>
+          ${(() => {
+            if (isDevolucao) {
+              return `<tPag>90</tPag>\n          <vPag>0.00</vPag>`;
+            }
+            const f = String(dados.formaPagamento || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+            if (f.includes('link')) {
+              return `<tPag>99</tPag>\n          <xPag>Link de Pagamento</xPag>\n          <vPag>${dados.totalVenda.toFixed(2)}</vPag>`;
+            }
+            const tPag = f.includes('pix')
+              ? '17'
+              : f.includes('credito')
+                ? '03'
+                : f.includes('debito')
+                  ? '04'
+                  : f.includes('boleto')
+                    ? '15'
+                    : f.includes('transfer') || f.includes('ted') || f.includes('deposito')
+                      ? '18'
+                      : f.includes('cheque')
+                        ? '02'
+                        : '01';
+            return `<tPag>${tPag}</tPag>\n          <vPag>${dados.totalVenda.toFixed(2)}</vPag>`;
+          })()}
         </detPag>
       </pag>
       <infAdic>

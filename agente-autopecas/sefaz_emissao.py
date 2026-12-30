@@ -215,6 +215,8 @@ def _mapear_forma_pagamento(forma: Any, is_devolucao: bool) -> str:
     if is_devolucao:
         return "90"
     txt = str(forma or "").strip().lower()
+    if "link" in txt:
+        return "99"
     if "pix" in txt:
         return "17"
     if "crédito" in txt or "credito" in txt:
@@ -583,10 +585,15 @@ def build_nfe_assinada(
         )
 
     # Pagamento
-    t_pag = _mapear_forma_pagamento(payload.get("formaPagamento"), is_devolucao)
+    forma_raw = str(payload.get("formaPagamento") or "").strip()
+    t_pag = _mapear_forma_pagamento(forma_raw, is_devolucao)
     v_pag = Decimal("0.00") if is_devolucao else v_nf
+    x_pag_tag = ""
+    if t_pag == "99":
+        desc_pag = "Link de Pagamento" if "link" in forma_raw.lower() else _limpar_texto(forma_raw or "Outros meios de pagamento", 60)
+        x_pag_tag = f"<xPag>{_escape_xml(desc_pag)}</xPag>"
     card_tag = "<card><tpIntegra>2</tpIntegra></card>" if t_pag in ("03", "04", "17") else ""
-    pag_xml = f"<pag><detPag><tPag>{t_pag}</tPag><vPag>{_fmt2(v_pag)}</vPag>{card_tag}</detPag></pag>"
+    pag_xml = f"<pag><detPag><tPag>{t_pag}</tPag>{x_pag_tag}<vPag>{_fmt2(v_pag)}</vPag>{card_tag}</detPag></pag>"
 
     # Transporte
     transp_xml = f"<transp><modFrete>{mod_frete}</modFrete></transp>"
