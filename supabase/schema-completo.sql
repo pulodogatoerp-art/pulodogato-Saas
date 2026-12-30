@@ -558,6 +558,11 @@ CREATE TABLE IF NOT EXISTS public.vendas (
   forma_pagamento TEXT NOT NULL DEFAULT 'Dinheiro',
   frete_transportadora TEXT NOT NULL DEFAULT '',
   frete_valor NUMERIC NOT NULL DEFAULT 0,
+  frete_modalidade INTEGER NOT NULL DEFAULT 9,
+  frete_volumes INTEGER NOT NULL DEFAULT 0,
+  frete_especie TEXT NOT NULL DEFAULT '',
+  frete_peso_bruto NUMERIC(10,3) NOT NULL DEFAULT 0,
+  frete_peso_liquido NUMERIC(10,3) NOT NULL DEFAULT 0,
   created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

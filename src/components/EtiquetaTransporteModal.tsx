@@ -20,6 +20,9 @@ export interface EtiquetaTransporteProps {
     valorTotal: number;
     freteTransportadora?: string;
     freteValor?: number;
+    freteVolumes?: number;
+    freteEspecie?: string;
+    fretePesoBruto?: number;
     remetente: {
       nomeFantasia: string;
       razaoSocial?: string;
@@ -76,8 +79,17 @@ export default function EtiquetaTransporteModal({ dados, onClose }: EtiquetaTran
   const [transportadora, setTransportadora] = useState(
     dados.freteTransportadora || 'Transporte Próprio / Correios / Balcão',
   );
-  const [volumes, setVolumes] = useState('1 / 1');
-  const [peso, setPeso] = useState('');
+  const [volumes, setVolumes] = useState(() => {
+    if (dados.freteVolumes && dados.freteVolumes > 0) {
+      return dados.freteEspecie ? `${dados.freteVolumes} ${dados.freteEspecie}` : `${dados.freteVolumes} Vol.`;
+    }
+    return '1 / 1';
+  });
+  const [peso, setPeso] = useState(() =>
+    dados.fretePesoBruto && dados.fretePesoBruto > 0
+      ? `${dados.fretePesoBruto.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 3 })} kg`
+      : '',
+  );
   const [observacao, setObservacao] = useState('FRÁGIL - AUTOPEÇAS');
   const [exibirValor, setExibirValor] = useState(true);
   const [exibirItens, setExibirItens] = useState(true);

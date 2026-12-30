@@ -175,6 +175,9 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
           valorTotal: dados.totalVenda,
           freteTransportadora: dados.freteTransportadora,
           freteValor: dados.freteValor,
+          freteVolumes: dados.freteVolumes,
+          freteEspecie: dados.freteEspecie,
+          fretePesoBruto: dados.fretePesoBruto,
           remetente: {
             nomeFantasia: dados.emitente.nomeFantasia || dados.emitente.razaoSocial || 'Emitente',
             razaoSocial: dados.emitente.razaoSocial,
@@ -625,11 +628,13 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))' }}>
               <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>QUANTIDADE</span>
-                <span className={valClass}>&nbsp;</span>
+                <span className={valClass}>
+                  {dados.freteVolumes && dados.freteVolumes > 0 ? String(dados.freteVolumes) : '\u00A0'}
+                </span>
               </div>
               <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>ESPÉCIE</span>
-                <span className={valClass}>&nbsp;</span>
+                <span className={valClass}>{dados.freteEspecie || '\u00A0'}</span>
               </div>
               <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>MARCA</span>
@@ -641,11 +646,19 @@ export default function DanfeModal({ dados, resultado, onClose }: DanfeModalProp
               </div>
               <div className="min-w-0 px-1.5 py-0.5 border-r border-black">
                 <span className={labelClass}>PESO BRUTO</span>
-                <span className={valClass}>&nbsp;</span>
+                <span className={`${valClass} font-mono`}>
+                  {dados.fretePesoBruto && dados.fretePesoBruto > 0
+                    ? dados.fretePesoBruto.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+                    : '\u00A0'}
+                </span>
               </div>
               <div className="min-w-0 px-1.5 py-0.5">
                 <span className={labelClass}>PESO LÍQUIDO</span>
-                <span className={valClass}>&nbsp;</span>
+                <span className={`${valClass} font-mono`}>
+                  {dados.fretePesoLiquido && dados.fretePesoLiquido > 0
+                    ? dados.fretePesoLiquido.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+                    : '\u00A0'}
+                </span>
               </div>
             </div>
           </div>

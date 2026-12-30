@@ -74,9 +74,13 @@ export interface NFeVendaData {
   tipoRegistro?: 'saida' | 'devolucao';
   ambiente: 'homologacao' | 'producao';
   formaPagamento: string;
-  freteModalidade: number; // 0: Emitente (CIF), 1: Destinatário (FOB), 9: Sem frete
+  freteModalidade: number; // 0: Emitente (CIF), 1: Destinatário (FOB), 2: Terceiros, 9: Sem frete
   freteTransportadora?: string;
   freteValor: number;
+  freteVolumes?: number;
+  freteEspecie?: string;
+  fretePesoBruto?: number;
+  fretePesoLiquido?: number;
   totalProdutos: number;
   totalVenda: number;
   informacoesAdicionais?: string;
@@ -445,11 +449,18 @@ export function gerarXmlNFe(dados: NFeVendaData, chaveAcesso: string, protocolo:
         </ICMSTot>
       </total>
       <transp>
-        <modFrete>${dados.freteModalidade}</modFrete>
-        ${dados.freteTransportadora ? `
+        <modFrete>${isNfce ? 9 : dados.freteModalidade}</modFrete>
+        ${!isNfce && dados.freteTransportadora?.trim() ? `
         <transporta>
-          <xNome>${escapeXml(dados.freteTransportadora)}</xNome>
+          <xNome>${escapeXml(dados.freteTransportadora.trim().slice(0, 60))}</xNome>
         </transporta>` : ''}
+        ${!isNfce && (Number(dados.freteVolumes || 0) > 0 || dados.freteEspecie?.trim() || Number(dados.fretePesoLiquido || 0) > 0 || Number(dados.fretePesoBruto || 0) > 0) ? `
+        <vol>
+          ${Number(dados.freteVolumes || 0) > 0 ? `<qVol>${Math.round(Number(dados.freteVolumes))}</qVol>` : ''}
+          ${dados.freteEspecie?.trim() ? `<esp>${escapeXml(dados.freteEspecie.trim().slice(0, 60))}</esp>` : ''}
+          ${Number(dados.fretePesoLiquido || 0) > 0 ? `<pesoL>${Number(dados.fretePesoLiquido).toFixed(3)}</pesoL>` : ''}
+          ${Number(dados.fretePesoBruto || 0) > 0 ? `<pesoB>${Number(dados.fretePesoBruto).toFixed(3)}</pesoB>` : ''}
+        </vol>` : ''}
       </transp>
       <pag>
         <detPag>

@@ -596,7 +596,35 @@ def build_nfe_assinada(
     pag_xml = f"<pag><detPag><tPag>{t_pag}</tPag>{x_pag_tag}<vPag>{_fmt2(v_pag)}</vPag>{card_tag}</detPag></pag>"
 
     # Transporte
-    transp_xml = f"<transp><modFrete>{mod_frete}</modFrete></transp>"
+    if is_nfce:
+        transp_xml = "<transp><modFrete>9</modFrete></transp>"
+    else:
+        transp_nome = _limpar_texto(payload.get("freteTransportadora") or "", 60)
+        transporta_tag = f"<transporta><xNome>{_escape_xml(transp_nome)}</xNome></transporta>" if transp_nome else ""
+
+        vol_parts: list[str] = []
+        raw_qvol = payload.get("freteVolumes")
+        try:
+            q_vol = int(Decimal(str(raw_qvol or 0)))
+        except Exception:
+            q_vol = 0
+        if q_vol > 0:
+            vol_parts.append(f"<qVol>{q_vol}</qVol>")
+
+        esp_val = _limpar_texto(payload.get("freteEspecie") or "", 60)
+        if esp_val:
+            vol_parts.append(f"<esp>{_escape_xml(esp_val)}</esp>")
+
+        peso_l = _dec(payload.get("fretePesoLiquido")).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        if peso_l > Decimal("0"):
+            vol_parts.append(f"<pesoL>{peso_l:.3f}</pesoL>")
+
+        peso_b = _dec(payload.get("fretePesoBruto")).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        if peso_b > Decimal("0"):
+            vol_parts.append(f"<pesoB>{peso_b:.3f}</pesoB>")
+
+        vol_tag = f"<vol>{''.join(vol_parts)}</vol>" if vol_parts else ""
+        transp_xml = f"<transp><modFrete>{mod_frete}</modFrete>{transporta_tag}{vol_tag}</transp>"
 
     # Informações adicionais
     inf_cpl_raw = _limpar_texto(

@@ -1032,6 +1032,57 @@ class TestSefazEmissaoMS(unittest.TestCase):
         self.assertEqual(emi._mapear_forma_pagamento("Boleto", False), "15")
         self.assertEqual(emi._mapear_forma_pagamento("Dinheiro", False), "01")
 
+    def test_build_nfe_mod55_transportadora_e_volumes(self):
+        import sefaz_emissao as emi
+
+        creds = self._gerar_creds_teste()
+        payload = self._payload_nfce_base()
+        payload["modelo"] = "55"
+        payload["tipo"] = "nfe"
+        payload["freteModalidade"] = 0
+        payload["freteTransportadora"] = "EXPRESSO MS"
+        payload["freteVolumes"] = 3
+        payload["freteEspecie"] = "CAIXA"
+        payload["fretePesoLiquido"] = 4.2
+        payload["fretePesoBruto"] = 4.5
+        payload["destinatario"] = {
+            "nome": "OFICINA CLIENTE TESTE",
+            "cpfCnpj": "64514013000161",
+            "endereco": "Av Marcelino Pires",
+            "bairro": "Centro",
+            "cidade": "Dourados",
+            "uf": "MS",
+            "cep": "79801001",
+        }
+        with patch.object(emi, "_resolver_cmun_por_cep", return_value=("5003702", "MS")):
+            doc = emi.build_nfe_assinada(
+                payload,
+                config_map={},
+                private_key=creds["private_key"],
+                cert_der_b64=creds["cert_der_b64"],
+                c_nf="33445566",
+            )
+        xml = doc["nfe_xml"]
+        self.assertIn(
+            "<transp><modFrete>0</modFrete><transporta><xNome>EXPRESSO MS</xNome></transporta>"
+            "<vol><qVol>3</qVol><esp>CAIXA</esp><pesoL>4.200</pesoL><pesoB>4.500</pesoB></vol></transp>",
+            xml,
+        )
+
+        # NFC-e (mod 65) deve manter sempre modFrete=9 sem transporta/vol
+        payload_nfce = self._payload_nfce_base()
+        payload_nfce["freteModalidade"] = 0
+        payload_nfce["freteTransportadora"] = "EXPRESSO MS"
+        payload_nfce["freteVolumes"] = 2
+        doc_nfce = emi.build_nfe_assinada(
+            payload_nfce,
+            config_map={},
+            private_key=creds["private_key"],
+            cert_der_b64=creds["cert_der_b64"],
+            c_nf="77889900",
+        )
+        self.assertIn("<transp><modFrete>9</modFrete></transp>", doc_nfce["nfe_xml"])
+
 
 if __name__ == "__main__":
     unittest.main()

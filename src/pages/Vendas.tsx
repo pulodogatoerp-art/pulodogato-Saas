@@ -40,6 +40,11 @@ interface VendaDB {
   created_at: string;
   frete_transportadora: string;
   frete_valor: number;
+  frete_modalidade?: number;
+  frete_volumes?: number;
+  frete_especie?: string;
+  frete_peso_bruto?: number;
+  frete_peso_liquido?: number;
   tipo_documento_fiscal?: string;
   nfe_chave?: string;
   nfe_numero?: string;
@@ -134,6 +139,14 @@ export default function Vendas() {
   const [danfeAtivo, setDanfeAtivo] = useState<{ dados: NFeVendaData; resultado: NFeResultado } | null>(null);
   const [emitindo, setEmitindo] = useState(false);
   const [observacaoNota, setObservacaoNota] = useState('');
+  const [transporteForm, setTransporteForm] = useState({
+    transportadora: '',
+    modalidade: 9,
+    volumes: '',
+    especie: 'CAIXA',
+    pesoBruto: '',
+    pesoLiquido: '',
+  });
   const [docParaCancelar, setDocParaCancelar] = useState<{ venda: VendaDB; nfeRecord?: NFeResultado | null } | null>(null);
   const [justificativaCancelamento, setJustificativaCancelamento] = useState('');
   const [cancelando, setCancelando] = useState(false);
@@ -184,6 +197,17 @@ export default function Vendas() {
     setVendaParaEmitir(venda);
     setTipoDocumentoEmissao(tipoPref);
     setObservacaoNota('');
+    setTransporteForm({
+      transportadora: venda.frete_transportadora || '',
+      modalidade:
+        venda.frete_modalidade !== undefined && venda.frete_modalidade !== null
+          ? Number(venda.frete_modalidade)
+          : (Number(venda.frete_valor || 0) > 0 || venda.frete_transportadora?.trim() ? 0 : 9),
+      volumes: venda.frete_volumes && Number(venda.frete_volumes) > 0 ? String(venda.frete_volumes) : '',
+      especie: venda.frete_especie || 'CAIXA',
+      pesoBruto: venda.frete_peso_bruto && Number(venda.frete_peso_bruto) > 0 ? String(venda.frete_peso_bruto) : '',
+      pesoLiquido: venda.frete_peso_liquido && Number(venda.frete_peso_liquido) > 0 ? String(venda.frete_peso_liquido) : '',
+    });
 
     // Carrega dados do cliente se cadastrado por ID ou busca por nome
     let cliData: any = null;
@@ -256,6 +280,25 @@ export default function Vendas() {
 
       const freteVal = Number(vendaParaEmitir.frete_valor) || 0;
       const totalItens = itensParaEmitir.reduce((acc, it) => acc + Number(it.subtotal), 0);
+      const freteVolNum = Math.max(0, Math.round(Number(transporteForm.volumes || 0)));
+      const fretePesoBNum = Math.max(0, Number(String(transporteForm.pesoBruto || '').replace(',', '.')) || 0);
+      const fretePesoLNum = Math.max(0, Number(String(transporteForm.pesoLiquido || '').replace(',', '.')) || 0);
+      const freteTranspNome = transporteForm.transportadora.trim();
+      const freteEspNome = transporteForm.especie.trim().toUpperCase();
+      const freteModNum = Number(transporteForm.modalidade ?? 9);
+
+      // Salva dados atualizados de transporte/volumes na venda
+      await (supabase as any)
+        .from('vendas')
+        .update({
+          frete_transportadora: freteTranspNome,
+          frete_modalidade: freteModNum,
+          frete_volumes: freteVolNum,
+          frete_especie: freteEspNome,
+          frete_peso_bruto: fretePesoBNum,
+          frete_peso_liquido: fretePesoLNum,
+        })
+        .eq('id', vendaParaEmitir.id);
 
       const docData: NFeVendaData = {
         vendaId: vendaParaEmitir.id,
@@ -268,9 +311,13 @@ export default function Vendas() {
         tipo: tipoDocumentoEmissao,
         ambiente,
         formaPagamento: vendaParaEmitir.forma_pagamento || 'Dinheiro',
-        freteModalidade: freteVal > 0 ? 0 : 9,
-        freteTransportadora: vendaParaEmitir.frete_transportadora,
+        freteModalidade: freteModNum,
+        freteTransportadora: freteTranspNome || undefined,
         freteValor: freteVal,
+        freteVolumes: freteVolNum || undefined,
+        freteEspecie: freteEspNome || undefined,
+        fretePesoBruto: fretePesoBNum || undefined,
+        fretePesoLiquido: fretePesoLNum || undefined,
         totalProdutos: totalItens,
         totalVenda: Number(vendaParaEmitir.total),
         informacoesAdicionais: observacaoNota.trim() || undefined,
@@ -427,6 +474,9 @@ export default function Vendas() {
       valorTotal: Number(venda.total),
       freteTransportadora: venda.frete_transportadora || undefined,
       freteValor: Number(venda.frete_valor || 0),
+      freteVolumes: venda.frete_volumes && Number(venda.frete_volumes) > 0 ? Number(venda.frete_volumes) : undefined,
+      freteEspecie: venda.frete_especie || undefined,
+      fretePesoBruto: venda.frete_peso_bruto && Number(venda.frete_peso_bruto) > 0 ? Number(venda.frete_peso_bruto) : undefined,
       remetente: {
         nomeFantasia: config?.['empresa_nome_fantasia'] || 'G Autopeças & Acessórios',
         razaoSocial: config?.['empresa_nome'] || '',
@@ -470,6 +520,17 @@ export default function Vendas() {
           .trim()
       : undefined;
 
+    const extractTag = (tag: string) => {
+      const m = xmlStr.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i'));
+      return m ? m[1].trim() : '';
+    };
+    const volQtdXml = Number(extractTag('qVol') || 0);
+    const volEspXml = extractTag('esp');
+    const volPesoBXml = Number(extractTag('pesoB') || 0);
+    const volPesoLXml = Number(extractTag('pesoL') || 0);
+    const modFreteXml = extractTag('modFrete');
+    const transpXml = extractTag('xNome');
+
     const nfeData: NFeVendaData = {
       vendaId: venda.id,
       vendaNumero: venda.numero,
@@ -481,9 +542,16 @@ export default function Vendas() {
       tipo: isNfce ? 'nfce' : 'nfe',
       ambiente: (config?.['nfe_ambiente'] || 'producao') as 'homologacao' | 'producao',
       formaPagamento: venda.forma_pagamento || 'Dinheiro',
-      freteModalidade: freteVal > 0 ? 0 : 9,
-      freteTransportadora: venda.frete_transportadora,
+      freteModalidade:
+        venda.frete_modalidade !== undefined && venda.frete_modalidade !== null
+          ? Number(venda.frete_modalidade)
+          : (modFreteXml ? Number(modFreteXml) : (freteVal > 0 ? 0 : 9)),
+      freteTransportadora: venda.frete_transportadora || transpXml || undefined,
       freteValor: freteVal,
+      freteVolumes: Number(venda.frete_volumes || volQtdXml || 0) || undefined,
+      freteEspecie: venda.frete_especie || volEspXml || undefined,
+      fretePesoBruto: Number(venda.frete_peso_bruto || volPesoBXml || 0) || undefined,
+      fretePesoLiquido: Number(venda.frete_peso_liquido || volPesoLXml || 0) || undefined,
       totalProdutos: Number(venda.total) - freteVal,
       totalVenda: Number(venda.total),
       informacoesAdicionais,
@@ -1206,6 +1274,86 @@ export default function Vendas() {
                   )}
                 </div>
               </div>
+
+              {/* Transporte & Volumes (NF-e Mod 55 / opcional) */}
+              {tipoDocumentoEmissao === 'nfe' && (
+                <div className="space-y-2.5 border-t pt-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <Truck size={14} className="text-primary" /> Transportadora & Volumes (Opcional)
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Transportadora</label>
+                      <input
+                        type="text"
+                        value={transporteForm.transportadora}
+                        onChange={e => setTransporteForm(t => ({ ...t, transportadora: e.target.value }))}
+                        placeholder="Ex: Correios, Jadlog, Próprio"
+                        className="w-full rounded-lg border bg-background px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Frete por conta</label>
+                      <select
+                        value={transporteForm.modalidade}
+                        onChange={e => setTransporteForm(t => ({ ...t, modalidade: Number(e.target.value) }))}
+                        className="w-full rounded-lg border bg-background px-3 py-2 text-sm"
+                      >
+                        <option value={9}>9 - Sem Ocorrência de Transporte</option>
+                        <option value={0}>0 - Emitente (CIF)</option>
+                        <option value={1}>1 - Destinatário (FOB)</option>
+                        <option value={2}>2 - Terceiros</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Volumes (Qtd)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={transporteForm.volumes}
+                        onChange={e => setTransporteForm(t => ({ ...t, volumes: e.target.value }))}
+                        placeholder="Ex: 2"
+                        className="w-full rounded-lg border bg-background px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Espécie</label>
+                      <input
+                        type="text"
+                        value={transporteForm.especie}
+                        onChange={e => setTransporteForm(t => ({ ...t, especie: e.target.value }))}
+                        placeholder="CAIXA"
+                        className="w-full rounded-lg border bg-background px-3 py-2 text-sm uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Peso Bruto (kg)</label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={transporteForm.pesoBruto}
+                        onChange={e => setTransporteForm(t => ({ ...t, pesoBruto: e.target.value }))}
+                        placeholder="0,000"
+                        className="w-full rounded-lg border bg-background px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Peso Líq. (kg)</label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={transporteForm.pesoLiquido}
+                        onChange={e => setTransporteForm(t => ({ ...t, pesoLiquido: e.target.value }))}
+                        placeholder="0,000"
+                        className="w-full rounded-lg border bg-background px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Observações da Nota (Informações Adicionais / infCpl) */}
               <div className="space-y-1.5 border-t pt-4">

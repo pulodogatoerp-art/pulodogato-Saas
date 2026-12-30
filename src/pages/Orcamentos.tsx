@@ -476,6 +476,14 @@ export default function Orcamentos() {
   const [waNumber, setWaNumber] = useState('');
   const [formaPagamento, setFormaPagamento] = useState('Dinheiro');
   const [observacaoNotaFiscal, setObservacaoNotaFiscal] = useState('');
+  const [transporteFechamento, setTransporteFechamento] = useState({
+    transportadora: '',
+    modalidade: 9,
+    volumes: '',
+    especie: 'CAIXA',
+    pesoBruto: '',
+    pesoLiquido: '',
+  });
 
   const [mpPixData, setMpPixData] = useState<{ qr_code: string; qr_code_base64: string; ticket_url: string; payment_id: string } | null>(null);
   const [mpInstallments, setMpInstallments] = useState<{ installments: number; installment_amount: number; total_amount: number; has_interest: boolean }[]>([]);
@@ -485,6 +493,14 @@ export default function Orcamentos() {
 
   useEffect(() => {
     if (!showFinalizarModal || !selectedOrc) return;
+    setTransporteFechamento({
+      transportadora: selectedOrc.frete_transportadora || '',
+      modalidade: Number(selectedOrc.frete_valor || 0) > 0 || selectedOrc.frete_transportadora?.trim() ? 0 : 9,
+      volumes: '',
+      especie: 'CAIXA',
+      pesoBruto: '',
+      pesoLiquido: '',
+    });
     let cancelled = false;
     const cidadePadrao = configFiscal?.['empresa_cidade'] || 'Campo Grande';
     const ufPadrao = configFiscal?.['empresa_uf'] || 'MS';
@@ -582,6 +598,26 @@ export default function Orcamentos() {
         throw new Error('Resposta inválida ao finalizar venda.');
       }
 
+      const freteVolNum = Math.max(0, Math.round(Number(transporteFechamento.volumes || 0)));
+      const fretePesoBNum = Math.max(0, Number(String(transporteFechamento.pesoBruto || '').replace(',', '.')) || 0);
+      const fretePesoLNum = Math.max(0, Number(String(transporteFechamento.pesoLiquido || '').replace(',', '.')) || 0);
+      const freteTranspNome = transporteFechamento.transportadora.trim() || selectedOrc.frete_transportadora || '';
+      const freteEspNome = transporteFechamento.especie.trim().toUpperCase();
+      const freteModNum = Number(transporteFechamento.modalidade ?? 9);
+
+      // Persiste campos complementares de transporte e volumes na venda
+      await (supabase as any)
+        .from('vendas')
+        .update({
+          frete_transportadora: freteTranspNome,
+          frete_modalidade: freteModNum,
+          frete_volumes: freteVolNum,
+          frete_especie: freteEspNome,
+          frete_peso_bruto: fretePesoBNum,
+          frete_peso_liquido: fretePesoLNum,
+        })
+        .eq('id', res.venda_id);
+
       return {
         vendaId: res.venda_id,
         numero: res.numero,
@@ -627,9 +663,13 @@ export default function Orcamentos() {
             tipo: emissaoFiscal,
             ambiente,
             formaPagamento,
-            freteModalidade: Number(selectedOrc.frete_valor) > 0 ? 0 : 9,
-            freteTransportadora: selectedOrc.frete_transportadora,
+            freteModalidade: Number(transporteFechamento.modalidade ?? 9),
+            freteTransportadora: transporteFechamento.transportadora.trim() || selectedOrc.frete_transportadora,
             freteValor: Number(selectedOrc.frete_valor) || 0,
+            freteVolumes: Math.max(0, Math.round(Number(transporteFechamento.volumes || 0))) || undefined,
+            freteEspecie: transporteFechamento.especie.trim().toUpperCase() || undefined,
+            fretePesoBruto: Math.max(0, Number(String(transporteFechamento.pesoBruto || '').replace(',', '.')) || 0) || undefined,
+            fretePesoLiquido: Math.max(0, Number(String(transporteFechamento.pesoLiquido || '').replace(',', '.')) || 0) || undefined,
             totalProdutos: itensDetail.reduce((acc, it) => acc + Number(it.subtotal), 0),
             totalVenda: Number(selectedOrc.total),
             informacoesAdicionais: observacaoNotaFiscal.trim() || undefined,
@@ -1272,6 +1312,84 @@ export default function Orcamentos() {
                       <option key={f}>{f}</option>
                     ))}
                   </select>
+                </div>
+
+                {/* Transporte & Volumes */}
+                <div className="rounded-xl border bg-muted/20 p-3.5 space-y-2.5">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-1.5">
+                    <Truck size={14} className="text-primary" /> Transporte & Volumes (Opcional)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">Transportadora</label>
+                      <input
+                        type="text"
+                        value={transporteFechamento.transportadora}
+                        onChange={e => setTransporteFechamento(t => ({ ...t, transportadora: e.target.value }))}
+                        placeholder="Ex: Correios, Jadlog, Próprio"
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">Frete por conta</label>
+                      <select
+                        value={transporteFechamento.modalidade}
+                        onChange={e => setTransporteFechamento(t => ({ ...t, modalidade: Number(e.target.value) }))}
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                      >
+                        <option value={9}>9 - Sem Frete</option>
+                        <option value={0}>0 - Emitente (CIF)</option>
+                        <option value={1}>1 - Destinatário (FOB)</option>
+                        <option value={2}>2 - Terceiros</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">Volumes (Qtd)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={transporteFechamento.volumes}
+                        onChange={e => setTransporteFechamento(t => ({ ...t, volumes: e.target.value }))}
+                        placeholder="Ex: 2"
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">Espécie</label>
+                      <input
+                        type="text"
+                        value={transporteFechamento.especie}
+                        onChange={e => setTransporteFechamento(t => ({ ...t, especie: e.target.value }))}
+                        placeholder="CAIXA"
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">Peso Bruto (kg)</label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={transporteFechamento.pesoBruto}
+                        onChange={e => setTransporteFechamento(t => ({ ...t, pesoBruto: e.target.value }))}
+                        placeholder="0,000"
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">Peso Líq. (kg)</label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={transporteFechamento.pesoLiquido}
+                        onChange={e => setTransporteFechamento(t => ({ ...t, pesoLiquido: e.target.value }))}
+                        placeholder="0,000"
+                        className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {/* Opções de Emissão Fiscal */}

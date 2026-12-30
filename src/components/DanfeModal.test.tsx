@@ -93,6 +93,7 @@ describe('DanfeModal (impressão isolada)', () => {
     );
 
     expect(document.body.classList.contains('printing-danfe')).toBe(true);
+    expect(screen.getByText('TRANSPORTADOR / VOLUMES TRANSPORTADOS')).toBeInTheDocument();
 
     const portal = document.body.querySelector(':scope > .danfe-print-portal');
     expect(portal).not.toBeNull();
@@ -179,5 +180,29 @@ describe('DanfeModal (impressão isolada)', () => {
     expect(document.body.classList.contains('printing-etiqueta')).toBe(true);
     expect(screen.getByText('DANFE SIMPLIFICADO - ETIQUETA')).toBeInTheDocument();
     expect(screen.getByText(/DEVOLUÇÃO · 1-SAÍDA/)).toBeInTheDocument();
+  });
+
+  it('exibe transportadora, quantidade de volumes, espécie e pesos no DANFE A4', () => {
+    render(
+      <DanfeModal
+        dados={{
+          ...dadosDevolucaoMock,
+          freteModalidade: 0,
+          freteTransportadora: 'EXPRESSO CAMPO GRANDE',
+          freteVolumes: 3,
+          freteEspecie: 'CAIXA',
+          fretePesoBruto: 4.5,
+          fretePesoLiquido: 4.2,
+        }}
+        resultado={resultadoMock}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText('EXPRESSO CAMPO GRANDE')).toBeInTheDocument();
+    expect(screen.getByText('0 - Emitente (CIF)')).toBeInTheDocument();
+    expect(screen.getByText('3')).toBeInTheDocument();
+    expect(screen.getByText('CAIXA')).toBeInTheDocument();
+    expect(screen.getByText('4,500')).toBeInTheDocument();
+    expect(screen.getByText('4,200')).toBeInTheDocument();
   });
 });
